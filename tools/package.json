@@ -1,0 +1,12 @@
+{
+  "name": "fingers-mcgraw-compare-tools",
+  "private": true,
+  "type": "module",
+  "description": "Optional comparison tools for Fingers McGraw fingerings",
+  "dependencies": {
+    "@lumikey/piano-fingering-model": "^0.3.0",
+    "onnxruntime-common": "1.20.1",
+    "onnxruntime-node": "1.20.1",
+    "onnxruntime-web": "^1.20.1"
+  }
+}

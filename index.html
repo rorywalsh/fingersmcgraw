@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Fingers McGraw — thesession.org tunes with piano fingering &amp; chords</title>
+    <meta
+      name="description"
+      content="Search traditional tunes on thesession.org and view sheet music with right-hand piano fingering, chord symbols, and harp-like playback."
+    />
+    <meta name="theme-color" content="#1d3b33" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Fingers McGraw" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="css/styles.css" />
+    <script src="vendor/abcjs-basic-min.js"></script>
+  </head>
+  <body data-view="search">
+    <header class="site-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">♪</span>
+        <div>
+          <h1>Fingers McGraw</h1>
+          <p class="tagline">
+            Tunes from thesession.org, with right-hand piano fingering and basic chords
+          </p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="install-button" class="install-button" type="button" hidden>
+          ⤓ Install app
+        </button>
+      </div>
+      <form id="search-form" class="search" role="search">
+        <label class="sr-only" for="search-input">Search tunes</label>
+        <input
+          id="search-input"
+          type="search"
+          placeholder="Search tunes — e.g. Cooley's, The Kesh…"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="search"
+        />
+        <button type="submit" class="btn btn-primary">Search</button>
+      </form>
+    </header>
+
+    <nav class="mobile-tabs" aria-label="Sections">
+      <button
+        id="tab-search"
+        class="mobile-tab is-active"
+        type="button"
+        aria-selected="true"
+      >
+        Find
+      </button>
+      <button
+        id="tab-sheet"
+        class="mobile-tab"
+        type="button"
+        aria-selected="false"
+      >
+        Sheet
+      </button>
+    </nav>
+
+    <main class="layout">
+      <aside class="sidebar" aria-label="Search results">
+        <div id="results-panel" class="results-panel">
+          <div class="welcome">
+            <h2>Find a tune</h2>
+            <p>
+              Search thesession.org's tune database, pick a tune, and get sheet
+              music with suggested right-hand fingerings on every note.
+            </p>
+            <p class="chips-label">Try one of these:</p>
+            <div class="chips" id="suggestion-chips"></div>
+          </div>
+        </div>
+      </aside>
+
+      <section class="sheet-panel" aria-label="Sheet music">
+        <div id="tune-header" class="tune-header" hidden></div>
+        <div id="sheet-status" class="sheet-status" role="status" aria-live="polite"></div>
+        <div id="sheet-music" class="sheet-music"></div>
+      </section>
+    </main>
+
+    <div id="install-hint" class="install-hint" role="dialog" aria-label="Install app" hidden>
+      <p id="install-hint-text"></p>
+      <button id="install-hint-close" class="btn btn-ghost" type="button">Got it</button>
+    </div>
+
+    <footer class="site-footer">
+      <p>
+        Tune data from
+        <a href="https://thesession.org" target="_blank" rel="noopener">thesession.org</a>
+        · Sheet music rendered with
+        <a href="https://abcjs.net" target="_blank" rel="noopener">abcjs</a>
+        · AI fingering by Lumikey via ONNX Runtime Web
+        · Fingerings and chords are suggestions, not gospel.
+      </p>
+    </footer>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

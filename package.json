@@ -1,0 +1,16 @@
+{
+  "name": "fingers-mcgraw",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Search thesession.org for tunes and render sheet music with right-hand piano fingering",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "compare": "node tools/compare.mjs",
+    "setup:compare": "python3 -m venv .venv && .venv/bin/pip install pianoplayer && npm --prefix tools install"
+  },
+  "dependencies": {
+    "abcjs": "^6.7.3"
+  }
+}

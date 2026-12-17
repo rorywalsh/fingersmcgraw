@@ -1,0 +1,885 @@
+import {
+  annotateAbc,
+  buildAbc,
+  collectNotes,
+  extractBars,
+  formatKeyName,
+  hasChordSymbols,
+  meterForType,
+} from './abc.js';
+import { computeFingering } from './fingering.js';
+import { predictLumikeyFingering } from './lumikey.js';
+import {
+  buildPlaybackEvents,
+  getPlaybackPosition,
+  isPlaying,
+  playEvents,
+  remainingEvents,
+  stopPlayback,
+} from './playback.js';
+import { detectChords, getKeyInfo } from './chords.js';
+
+const API_BASE = 'https://thesession.org';
+const SUGGESTIONS = [
+  "Cooley's",
+  'The Kesh',
+  'Drowsy Maggie',
+  "Morrison's",
+  'The Butterfly',
+  'The Sally Gardens',
+];
+
+const searchForm = document.getElementById('search-form');
+const searchInput = document.getElementById('search-input');
+const resultsPanel = document.getElementById('results-panel');
+const tuneHeader = document.getElementById('tune-header');
+const sheetStatus = document.getElementById('sheet-status');
+const sheetMusic = document.getElementById('sheet-music');
+const tabSearch = document.getElementById('tab-search');
+const tabSheet = document.getElementById('tab-sheet');
+const installButton = document.getElementById('install-button');
+const installHint = document.getElementById('install-hint');
+const installHintText = document.getElementById('install-hint-text');
+const installHintClose = document.getElementById('install-hint-close');
+
+const state = {
+  results: [],
+  totalResults: 0,
+  selectedId: null,
+  tune: null,
+  settingIndex: 0,
+  showFingering: true,
+  fingerPosition: 'above',
+  fingeringEngine: 'lumikey', // 'lumikey' | 'builtin'
+  showChords: true,
+  playbackBpm: 120,
+  tuneCache: new Map(),
+  searchSeq: 0,
+  tuneSeq: 0,
+};
+
+/* ------------------------------------------------------------------ */
+/* Small DOM helpers                                                   */
+/* ------------------------------------------------------------------ */
+
+function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key.startsWith('on') && typeof value === 'function') {
+      node.addEventListener(key.slice(2).toLowerCase(), value);
+    } else if (key === 'dataset') Object.assign(node.dataset, value);
+    else node.setAttribute(key, value === true ? '' : String(value));
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function setStatus(message, kind) {
+  sheetStatus.replaceChildren();
+  sheetStatus.className = kind ? `sheet-status is-${kind}` : 'sheet-status';
+  if (message) {
+    sheetStatus.append(
+      typeof message === 'string' ? document.createTextNode(message) : message,
+    );
+  }
+}
+
+function sheetPlaceholder(bigNote, message) {
+  return h(
+    'div',
+    { class: 'sheet-placeholder' },
+    h('div', {},
+      h('span', { class: 'big-note', 'aria-hidden': 'true', text: bigNote }),
+      h('p', { text: message }),
+    ),
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Sidebar: welcome + search results                                   */
+/* ------------------------------------------------------------------ */
+
+function showWelcome() {
+  const chips = h(
+    'div',
+    { class: 'chips' },
+    SUGGESTIONS.map((name) =>
+      h('button', {
+        class: 'chip',
+        type: 'button',
+        text: name,
+        onClick: () => {
+          searchInput.value = name;
+          runSearch(name);
+        },
+      }),
+    ),
+  );
+  resultsPanel.replaceChildren(
+    h(
+      'div',
+      { class: 'welcome' },
+      h('h2', { text: 'Find a tune' }),
+      h('p', {
+        text: "Search thesession.org's tune database, pick a tune, and get sheet music with suggested right-hand fingerings and basic chord symbols.",
+      }),
+      h('p', { class: 'chips-label', text: 'Try one of these' }),
+      chips,
+    ),
+  );
+}
+
+function resultsHeading(label, countText) {
+  return h(
+    'div',
+    { class: 'results-heading' },
+    h('h2', { text: label }),
+    countText ? h('span', { class: 'results-count', text: countText }) : null,
+  );
+}
+
+function renderResultsLoading(query) {
+  resultsPanel.replaceChildren(
+    resultsHeading('Results', ''),
+    h('div', { class: 'results-message' }, 'Searching for ', h('strong', { text: `“${query}”` }), '…'),
+  );
+}
+
+function renderResultsError(query, error) {
+  resultsPanel.replaceChildren(
+    resultsHeading('Results', ''),
+    h(
+      'div',
+      { class: 'results-message' },
+      h('p', { text: `Couldn't search for “${query}”. ${error.message || ''}` }),
+      h('button', {
+        class: 'btn btn-ghost',
+        type: 'button',
+        text: 'Try again',
+        onClick: () => runSearch(query),
+      }),
+    ),
+  );
+}
+
+function renderResults(query) {
+  const results = state.results;
+  if (results.length === 0) {
+    resultsPanel.replaceChildren(
+      resultsHeading('Results', '0 tunes'),
+      h('div', { class: 'results-message' },
+        h('p', {}, 'No tunes found for ', h('strong', { text: `“${query}”` }), '.'),
+        h('p', { text: 'Try a shorter or differently spelled name.' }),
+      ),
+    );
+    return;
+  }
+
+  const countText =
+    state.totalResults > results.length
+      ? `Showing ${results.length} of ${state.totalResults}`
+      : `${results.length} ${results.length === 1 ? 'tune' : 'tunes'}`;
+
+  const list = h(
+    'ul',
+    { class: 'results-list' },
+    results.map((tune) =>
+      h(
+        'li',
+        {},
+        h(
+          'button',
+          {
+            class: 'result-item',
+            type: 'button',
+            dataset: { id: String(tune.id) },
+            onClick: () => openTune(tune.id),
+          },
+          h('span', { class: 'result-name', text: tune.name }),
+          tune.alias ? h('span', { class: 'result-alias', text: `also known as ${tune.alias}` }) : null,
+          h('span', { class: 'result-meta' },
+            h('span', { class: 'badge', text: tune.type || 'tune' }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  resultsPanel.replaceChildren(resultsHeading('Results', countText), list);
+  renderResultsSelection();
+}
+
+function renderResultsSelection() {
+  for (const item of resultsPanel.querySelectorAll('.result-item')) {
+    if (item.dataset.id === String(state.selectedId)) {
+      item.setAttribute('aria-current', 'true');
+    } else {
+      item.removeAttribute('aria-current');
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Searching and opening tunes                                         */
+/* ------------------------------------------------------------------ */
+
+async function runSearch(rawQuery) {
+  const query = rawQuery.trim();
+  if (!query) {
+    showWelcome();
+    return;
+  }
+  const seq = ++state.searchSeq;
+  renderResultsLoading(query);
+  try {
+    const url = `${API_BASE}/tunes/search?q=${encodeURIComponent(query)}&format=json&perpage=50`;
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`thesession.org responded with HTTP ${response.status}.`);
+    }
+    const data = await response.json();
+    if (seq !== state.searchSeq) return;
+    state.results = Array.isArray(data.tunes) ? data.tunes : [];
+    state.totalResults = Number(data.total) || state.results.length;
+    renderResults(query);
+    if (state.results.length > 0) {
+      await openTune(state.results[0].id);
+    }
+  } catch (error) {
+    if (seq !== state.searchSeq) return;
+    renderResultsError(query, error);
+  }
+}
+
+async function fetchTune(id) {
+  if (state.tuneCache.has(id)) return state.tuneCache.get(id);
+  const response = await fetch(`${API_BASE}/tunes/${id}?format=json`);
+  if (!response.ok) {
+    throw new Error(`thesession.org responded with HTTP ${response.status}.`);
+  }
+  const tune = await response.json();
+  state.tuneCache.set(id, tune);
+  return tune;
+}
+
+async function openTune(id, options = {}) {
+  const numericId = Number(id);
+  const seq = ++state.tuneSeq;
+  stopPlaybackAndReset();
+  state.selectedId = numericId;
+  renderResultsSelection();
+
+  tuneHeader.hidden = true;
+  tuneHeader.replaceChildren();
+  sheetMusic.replaceChildren();
+  setStatus('Loading tune…', 'loading');
+
+  try {
+    const tune = await fetchTune(numericId);
+    if (seq !== state.tuneSeq) return;
+
+    const settings = Array.isArray(tune.settings) ? tune.settings : [];
+    const requested = Number.isInteger(options.settingIndex) ? options.settingIndex : 0;
+    state.tune = tune;
+    state.settingIndex = Math.min(Math.max(0, requested), Math.max(0, settings.length - 1));
+
+    setStatus('', null);
+    setMobileView('sheet');
+    renderTuneHeader();
+    renderSheet();
+    updateHash();
+  } catch (error) {
+    if (seq !== state.tuneSeq) return;
+    showSheetError(
+      `Couldn't load that tune. ${error.message || ''}`.trim(),
+      () => openTune(numericId, options),
+    );
+  }
+}
+
+function updateHash() {
+  if (!state.tune) return;
+  const params = new URLSearchParams();
+  params.set('tune', String(state.tune.id));
+  if (state.settingIndex > 0) params.set('setting', String(state.settingIndex));
+  const hash = `#${params.toString()}`;
+  if (window.location.hash !== hash) {
+    window.history.replaceState(null, '', hash);
+  }
+}
+
+function readHash() {
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const tuneId = Number.parseInt(params.get('tune') ?? '', 10);
+  const setting = Number.parseInt(params.get('setting') ?? '', 10);
+  return {
+    tuneId: Number.isFinite(tuneId) && tuneId > 0 ? tuneId : null,
+    settingIndex: Number.isFinite(setting) && setting >= 0 ? setting : 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Tune header                                                         */
+/* ------------------------------------------------------------------ */
+
+function renderTuneHeader() {
+  const tune = state.tune;
+  const settings = Array.isArray(tune.settings) ? tune.settings : [];
+  const setting = settings[state.settingIndex];
+  if (!setting) {
+    tuneHeader.hidden = true;
+    return;
+  }
+
+  const aliases = (Array.isArray(tune.aliases) ? tune.aliases : []).filter(
+    (alias) => alias && alias.toLowerCase() !== String(tune.name).toLowerCase(),
+  );
+
+  const settingSelect = h(
+    'select',
+    {
+      id: 'setting-select',
+      'aria-label': 'Tune setting',
+      onChange: (event) => {
+        stopPlaybackAndReset();
+        state.settingIndex = Number(event.target.value);
+        renderSheet();
+        updateHash();
+      },
+    },
+    settings.map((s, index) =>
+      h('option', {
+        value: String(index),
+        text: `Setting ${index + 1} · ${formatKeyName(s.key)}${s.date ? ` · ${String(s.date).slice(0, 10)}` : ''}`,
+      }),
+    ),
+  );
+  settingSelect.value = String(state.settingIndex);
+  if (settings.length <= 1) settingSelect.disabled = true;
+
+  const chordToggle = h('input', {
+    id: 'toggle-chords',
+    type: 'checkbox',
+    checked: state.showChords,
+    onChange: (event) => {
+      state.showChords = event.target.checked;
+      renderSheet();
+    },
+  });
+
+  const engineSelect = h(
+    'select',
+    {
+      id: 'engine-select',
+      'aria-label': 'Fingering engine',
+      onChange: (event) => {
+        state.fingeringEngine = event.target.value;
+        renderSheet();
+      },
+    },
+    h('option', { value: 'lumikey', text: 'AI model (Lumikey)' }),
+    h('option', { value: 'builtin', text: 'Built-in heuristic' }),
+  );
+  engineSelect.value = state.fingeringEngine;
+
+  const fingeringToggle = h('input', {
+    id: 'toggle-fingering',
+    type: 'checkbox',
+    checked: state.showFingering,
+    onChange: (event) => {
+      state.showFingering = event.target.checked;
+      renderSheet();
+    },
+  });
+
+  const positionSelect = h(
+    'select',
+    {
+      id: 'position-select',
+      'aria-label': 'Fingering position',
+      onChange: (event) => {
+        state.fingerPosition = event.target.value;
+        renderSheet();
+      },
+    },
+    h('option', { value: 'above', text: 'Above notes' }),
+    h('option', { value: 'below', text: 'Below notes' }),
+  );
+
+  const tempoSelect = h(
+    'select',
+    {
+      id: 'tempo-select',
+      'aria-label': 'Playback tempo in beats per minute',
+      onChange: (event) => {
+        state.playbackBpm = Number(event.target.value);
+        if (isPlaying()) restartPlaybackAtCurrentPosition();
+      },
+    },
+    [80, 100, 120, 140, 160, 180].map((bpm) =>
+      h('option', { value: String(bpm), text: `♩ = ${bpm}` }),
+    ),
+  );
+  tempoSelect.value = String(state.playbackBpm);
+
+  const settingUrl = `${tune.url || `${API_BASE}/tunes/${tune.id}`}#setting${setting.id ?? ''}`;
+
+  const headerChildren = [
+    h('div', { class: 'tune-title-row' },
+      h('h2', { class: 'tune-title', text: tune.name }),
+      h('span', { class: 'badge', text: tune.type || 'tune' }),
+    ),
+    aliases.length > 0
+      ? h('p', { class: 'tune-alias', text: `Also known as ${aliases.slice(0, 4).join(' · ')}${aliases.length > 4 ? ' …' : ''}` })
+      : null,
+    h('div', { class: 'tune-controls' },
+      h('label', { class: 'control' }, 'Setting', settingSelect),
+      h('label', { class: 'control' }, 'Engine', engineSelect),
+      h('label', { class: 'control control-check' }, chordToggle, 'Show chords'),
+      h('label', { class: 'control control-check' }, fingeringToggle, 'Show right-hand fingering'),
+      h('label', { class: 'control' }, 'Position', positionSelect),
+      h('span', { class: 'controls-spacer' }),
+      h('label', { class: 'control' }, 'Tempo', tempoSelect),
+      h('button', {
+        id: 'play-button',
+        class: 'btn btn-primary',
+        type: 'button',
+        text: '▶ Play',
+        'aria-pressed': 'false',
+        onClick: () => togglePlayback(),
+      }),
+      h('button', {
+        class: 'btn btn-ghost',
+        type: 'button',
+        text: 'Print / Save PDF',
+        onClick: () => window.print(),
+      }),
+    ),
+    h('div', { class: 'tune-links' },
+      h('a', {
+        href: settingUrl,
+        target: '_blank',
+        rel: 'noopener',
+        text: 'View on thesession.org ↗',
+      }),
+      h('span', {
+        class: 'meta',
+        id: 'sheet-meta',
+        title: 'Number of melody notes and hand-position changes in the generated fingering',
+      }),
+      h('span', { class: 'controls-spacer' }),
+      h('span', { class: 'fingering-legend', title: 'Right-hand fingering' },
+        ['1', '2', '3', '4', '5'].map((n) => h('span', { text: n })),
+        'thumb → pinky',
+      ),
+    ),
+  ];
+  tuneHeader.replaceChildren(...headerChildren.filter(Boolean));
+  tuneHeader.hidden = false;
+  syncFingeringControls();
+}
+
+/* Chord symbols occupy the space above the melody staff, so fingerings move
+   below the notes whenever chords are shown. */
+function syncFingeringControls() {
+  const positionSelect = document.getElementById('position-select');
+  if (!positionSelect) return;
+  const chordsOn = state.showChords;
+  positionSelect.value = chordsOn ? 'below' : state.fingerPosition;
+  positionSelect.disabled = chordsOn || !state.showFingering;
+  positionSelect.title = chordsOn
+    ? 'Fingerings are placed below the notes while chords are shown'
+    : '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Playback                                                            */
+/* ------------------------------------------------------------------ */
+
+function setPlayButtonState(playing) {
+  const button = document.getElementById('play-button');
+  if (!button) return;
+  button.textContent = playing ? '■ Stop' : '▶ Play';
+  button.classList.toggle('is-playing', playing);
+  button.setAttribute('aria-pressed', playing ? 'true' : 'false');
+}
+
+function stopPlaybackAndReset() {
+  stopPlayback();
+  setPlayButtonState(false);
+}
+
+function getCurrentPlaybackEvents() {
+  const tune = state.tune;
+  if (!tune) return null;
+  const settings = Array.isArray(tune.settings) ? tune.settings : [];
+  const setting = settings[state.settingIndex];
+  if (!setting) return null;
+
+  const abc = buildAbc(tune.name, tune.type, setting);
+  let parsed = null;
+  try {
+    parsed = window.ABCJS.parseOnly(abc)?.[0];
+  } catch (error) {
+    parsed = null;
+  }
+  if (!parsed) return null;
+
+  try {
+    const rawBars = extractBars(parsed, abc);
+    return buildPlaybackEvents(rawBars).events;
+  } catch (error) {
+    console.warn('Could not build playback sequence.', error);
+    return null;
+  }
+}
+
+async function startPlayback(events) {
+  if (!Array.isArray(events) || events.length === 0) return;
+  try {
+    setPlayButtonState(true);
+    await playEvents(events, {
+      bpm: state.playbackBpm,
+      onEnded: () => setPlayButtonState(false),
+    });
+  } catch (error) {
+    console.warn('Playback failed:', error);
+    setPlayButtonState(false);
+    setStatus('Playback is not available in this browser.', 'error');
+  }
+}
+
+async function togglePlayback() {
+  if (isPlaying()) {
+    stopPlaybackAndReset();
+    return;
+  }
+  await startPlayback(getCurrentPlaybackEvents());
+}
+
+/** Restart from the current musical position at the newly selected tempo. */
+async function restartPlaybackAtCurrentPosition() {
+  const position = getPlaybackPosition();
+  const events = getCurrentPlaybackEvents();
+  if (!events) return;
+  const remaining = remainingEvents(events, position);
+  // If only the final decay tail is left, let it ring out naturally.
+  if (remaining.length === 0) return;
+  await startPlayback(remaining);
+}
+
+/* ------------------------------------------------------------------ */
+/* Sheet music rendering                                               */
+/* ------------------------------------------------------------------ */
+
+function showSheetError(message, retry) {
+  tuneHeader.hidden = true;
+  tuneHeader.replaceChildren();
+  sheetMusic.replaceChildren();
+  const content = h('span', {}, `${message} `);
+  if (retry) {
+    content.append(
+      h('button', {
+        class: 'btn btn-ghost',
+        type: 'button',
+        text: 'Try again',
+        onClick: retry,
+      }),
+    );
+  }
+  setStatus(content, 'error');
+}
+
+let sheetRenderSeq = 0;
+
+async function renderSheet() {
+  const tune = state.tune;
+  const renderSeq = ++sheetRenderSeq;
+  const settings = Array.isArray(tune.settings) ? tune.settings : [];
+  const setting = settings[state.settingIndex];
+  if (!setting) {
+    showSheetError('This tune has no playable settings.');
+    return;
+  }
+
+  const baseAbc = buildAbc(tune.name, tune.type, setting);
+  let parsed;
+  try {
+    parsed = window.ABCJS.parseOnly(baseAbc)?.[0];
+  } catch (error) {
+    parsed = null;
+  }
+  if (!parsed) {
+    showSheetError('Sorry — the ABC notation for this setting could not be read.');
+    return;
+  }
+
+  const notes = collectNotes(parsed);
+  if (notes.length === 0) {
+    showSheetError('Sorry — no notes were found in this setting.');
+    return;
+  }
+
+  const chordsOn = state.showChords;
+  const effectiveFingerPosition = chordsOn ? 'below' : state.fingerPosition;
+
+  let keyInfo = null;
+  try {
+    keyInfo = getKeyInfo(parsed);
+  } catch (error) {
+    keyInfo = null;
+  }
+
+  // Bars are needed for both repeated-bar fingering consistency and chords.
+  let bars = null;
+  try {
+    bars = extractBars(parsed, baseAbc);
+  } catch (error) {
+    bars = null;
+  }
+  const soundingBars = bars ? bars.filter((bar) => bar.notes.length > 0) : [];
+  const barNoteCounts = soundingBars.map((bar) => bar.notes.length);
+  const barSections = soundingBars.map((bar) => bar.lineIndex ?? 0);
+
+  // Detect one basic chord per bar.  With chords off this is skipped entirely.
+  let chordPlan = null;
+  let chordSymbols = null;
+  let hasChords = false;
+  if (chordsOn) {
+    try {
+      if (!bars) bars = extractBars(parsed, baseAbc);
+      const detection = detectChords(bars, parsed, {
+        meter: meterForType(tune.type),
+      });
+      chordPlan = detection.byBar;
+      hasChords = chordPlan.some((chord) => chord !== null);
+
+      if (hasChords && !hasChordSymbols(parsed)) {
+        const symbolByStart = new Map();
+        bars.forEach((bar, index) => {
+          const chord = chordPlan[index];
+          if (chord && bar.notes.length > 0) {
+            symbolByStart.set(bar.notes[0].startChar, chord.name);
+          }
+        });
+        chordSymbols = notes.map((note) => symbolByStart.get(note.startChar) ?? null);
+      }
+    } catch (error) {
+      console.warn('Chord generation failed; showing the melody only.', error);
+      bars = null;
+      chordPlan = null;
+      chordSymbols = null;
+      hasChords = false;
+    }
+  }
+
+  let fingering = [];
+  let fingerValues = [];
+  let usedEngine = state.fingeringEngine;
+  if (state.showFingering) {
+    if (usedEngine === 'lumikey') {
+      try {
+        fingerValues = await predictLumikeyFingering(notes);
+      } catch (error) {
+        console.warn('Lumikey model failed; falling back to built-in fingering.', error);
+        usedEngine = 'builtin-fallback';
+      }
+      if (renderSeq !== sheetRenderSeq) return;
+    }
+    if (usedEngine !== 'lumikey') {
+      fingering = computeFingering(notes, {
+        scalePitchClasses: keyInfo?.scale,
+        barNoteCounts,
+        barSections,
+      });
+      fingerValues = fingering.map((entry) => entry.finger);
+    }
+  }
+  if (renderSeq !== sheetRenderSeq) return;
+
+  const abcToRender = annotateAbc(
+    baseAbc,
+    notes,
+    fingerValues,
+    effectiveFingerPosition,
+    chordSymbols,
+  );
+
+  sheetMusic.replaceChildren();
+  setStatus('', null);
+
+  try {
+    window.ABCJS.renderAbc(sheetMusic, abcToRender, {
+      responsive: 'resize',
+      scale: 1.05,
+      staffwidth: 780,
+      paddingtop: 6,
+      paddingbottom: 6,
+      paddingleft: 0,
+      paddingright: 0,
+      add_classes: true,
+    });
+  } catch (error) {
+    sheetMusic.replaceChildren();
+    setStatus('Sorry — the sheet music could not be drawn.', 'error');
+    return;
+  }
+
+  syncFingeringControls();
+
+  const meta = document.getElementById('sheet-meta');
+  if (meta) {
+    let text = `${notes.length} notes`;
+    if (state.showFingering) {
+      if (usedEngine === 'lumikey') {
+        text += ' · AI fingering (Lumikey)';
+      } else {
+        const shifts = fingering.filter((entry) => entry.shift).length;
+        text += ` · ${shifts} hand shift${shifts === 1 ? '' : 's'}`;
+        if (usedEngine === 'builtin-fallback') text += ' (built-in fallback)';
+      }
+    }
+    if (chordsOn && hasChords) {
+      const barCount = chordPlan.filter((chord) => chord !== null).length;
+      text += ` · ${barCount} chord${barCount === 1 ? '' : 's'}`;
+    }
+    meta.textContent = text;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Mobile layout, install prompt & service worker                      */
+/* ------------------------------------------------------------------ */
+
+function setMobileView(view) {
+  const nextView = view === 'sheet' ? 'sheet' : 'search';
+  document.body.dataset.view = nextView;
+  const searchActive = nextView === 'search';
+  if (tabSearch) {
+    tabSearch.classList.toggle('is-active', searchActive);
+    tabSearch.setAttribute('aria-selected', String(searchActive));
+  }
+  if (tabSheet) {
+    tabSheet.classList.toggle('is-active', !searchActive);
+    tabSheet.setAttribute('aria-selected', String(!searchActive));
+  }
+}
+
+tabSearch?.addEventListener('click', () => setMobileView('search'));
+tabSheet?.addEventListener('click', () => setMobileView('sheet'));
+
+const isIOSDevice =
+  /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandaloneMode = () =>
+  window.matchMedia?.('(display-mode: standalone)').matches === true ||
+  window.navigator.standalone === true;
+
+let deferredInstallPrompt = null;
+
+function showInstallHint(message) {
+  if (!installHint || !installHintText) return;
+  installHintText.textContent = message;
+  installHint.hidden = false;
+}
+
+installButton?.addEventListener('click', async () => {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    try {
+      await deferredInstallPrompt.userChoice;
+    } catch {
+      // The user dismissed the prompt or it is unavailable.
+    }
+    deferredInstallPrompt = null;
+    installButton.hidden = true;
+    return;
+  }
+  showInstallHint(
+    isIOSDevice
+      ? 'To install Fingers McGraw: tap the Share button, then choose “Add to Home Screen”.'
+      : 'To install Fingers McGraw, open your browser menu and choose “Install app” or “Add to Home screen”.',
+  );
+});
+
+installHintClose?.addEventListener('click', () => {
+  if (installHint) installHint.hidden = true;
+});
+
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  if (installButton) installButton.hidden = false;
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (installButton) installButton.hidden = true;
+  if (installHint) installHint.hidden = true;
+});
+
+if (!isStandaloneMode() && isIOSDevice && installButton) {
+  installButton.hidden = false;
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('./sw.js')
+      .catch((error) => console.warn('Service worker registration failed:', error));
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Events + startup                                                    */
+/* ------------------------------------------------------------------ */
+
+let searchDebounce = null;
+
+searchForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  clearTimeout(searchDebounce);
+  runSearch(searchInput.value);
+});
+
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchDebounce);
+  const query = searchInput.value.trim();
+  if (query.length === 0) {
+    state.searchSeq += 1;
+    showWelcome();
+    return;
+  }
+  if (query.length < 2) return;
+  searchDebounce = setTimeout(() => runSearch(query), 350);
+});
+
+window.addEventListener('hashchange', () => {
+  const { tuneId, settingIndex } = readHash();
+  if (!tuneId) return;
+  if (state.tune && state.tune.id === tuneId && state.settingIndex === settingIndex) return;
+  openTune(tuneId, { settingIndex });
+});
+
+window.addEventListener('beforeunload', () => stopPlayback());
+
+function init() {
+  showWelcome();
+  setMobileView('search');
+  sheetMusic.replaceChildren(
+    sheetPlaceholder('𝄞', 'Search for a tune to see its sheet music, suggested right-hand fingering and basic chords.'),
+  );
+
+  const { tuneId, settingIndex } = readHash();
+  if (tuneId) {
+    openTune(tuneId, { settingIndex });
+  }
+}
+
+init();
