@@ -297,21 +297,42 @@ How the chords are chosen:
    modal tunes (e.g. E dorian gives Em, F#m, G, A, Bm, D) and flat/sharp spelling
    (`Bb` vs `A#`). Diminished triads are skipped in this basic mode.
 2. **Bar scoring** — for every bar, each candidate is scored against the melody
-   notes: root, third and fifth of the chord score positively (root > third >
-   fifth), other notes negatively, weighted by note duration and metric stress
-   (beat 1 and other beat starts count more, including compound 6/8, 9/8, 12/8
-   beats).
-3. **Smoothing** — a small Viterbi pass picks one chord per bar with a penalty for
-   changing chord between bars, so a single passing note rarely causes a chord
-   change. Short pickup (anacrusis) bars are left unharmonized, and a cadence bar
-   ending on the tonic resolves to the tonic chord.
+   notes: chord tones score positively (root 1.0, third 0.96, fifth 0.92 — close
+   to equal, since a melody note can sit on any chord tone) and non-chord tones
+   negatively, weighted by note duration and metric stress (beat 1 and other
+   beat starts count more, including compound 6/8, 9/8, 12/8 beats). Keeping
+   chord-tone weights close stops a chord like Am winning on `A-A-G-A` over D
+   just because A is its root.
+3. **Functional-harmony Viterbi** — one chord per bar is chosen by dynamic
+   programming. Changing chord costs `changePenalty`, while transitions get a
+   bonus based on scale-degree root motion: up a fourth / down a fifth is
+   strongest (`V→I`, `ii→V`, `I→IV`), then up a fifth (`I→V`), thirds and steps.
+   In major keys a final `V→I` cadence across the last two bars gets an extra
+   bonus (when the tune ends on the tonic) — e.g. `D→G` in G major. Short pickup
+   bars are left unharmonized, and a cadence bar ending on the tonic resolves to
+   the tonic chord.
 4. **Existing chord symbols** in a thesession.org setting (some user-contributed
    ABC already includes them, even several per bar) are kept as-is rather than
    duplicated.
 
-Chord honesty: this is a deliberately basic harmonic sketch. It gives one triad
-per bar and ignores chord inversions, sevenths, secondary dominants, slash chords
-and mid-bar chord changes.
+Example: The Kesh (G major, 6/8) is now harmonised as
+`G D G G | G D G G | G Em G D | G G G G` — bar 12 `ABA AGA` is `D` (not Am,
+which repeated-A scoring used to pick), and the last four bars are all G.
+
+Why not an external chord framework? Audio chord recognisers (Chordino,
+madmom, autochord, Chordify) expect audio/chroma and are not applicable to
+monophonic ABC melodies; `music21`'s `chordify`/harmony tools analyse existing
+polyphony rather than harmonising a melody; melody-harmonisation research
+(template matching, HMMs with functional harmony, BiLSTM/MTHarmonizer on the
+Hooktheory pop lead-sheet datasets, e.g. Yeh et al. 2020) is trained on
+pop/classical lead sheets rather than Irish traditional music. The functional
+transition model above borrows the HMM/functional-harmony ideas; a future
+data-driven step would be to estimate transition probabilities from thesession
+settings that already contain chord symbols.
+
+Chord honesty: this is still a one-triad-per-bar sketch and ignores chord
+inversions, sevenths, secondary dominants, slash chords and mid-bar chord
+changes.
 
 ## Project layout
 

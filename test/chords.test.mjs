@@ -16,6 +16,7 @@ import {
   getDiatonicChords,
   getKeyInfo,
   meterBarDuration,
+  progressionBonus,
 } from '../js/chords.js';
 
 const parse = (abc) => abcjs.parseOnly(abc)[0];
@@ -153,6 +154,54 @@ test('a cadence bar ending on the tonic resolves to the tonic chord', () => {
   assert.equal(names[1], 'G');
   assert.equal(names[2], 'D');
   assert.equal(names.at(-1), 'Em');
+});
+
+test('progressionBonus rewards functional root motion by scale degree', () => {
+  const g = { name: 'G', degree: 0 };
+  const am = { name: 'Am', degree: 1 };
+  const d = { name: 'D', degree: 4 };
+  const em = { name: 'Em', degree: 5 };
+  assert.equal(progressionBonus(g, g), 0);
+  // V -> I (up a fourth) is the strongest motion.
+  assert.ok(progressionBonus(d, g) > progressionBonus(g, d));
+  assert.ok(progressionBonus(g, d) > progressionBonus(g, am));
+  assert.ok(progressionBonus(g, am) > 0);
+  assert.ok(progressionBonus(em, g) > 0); // vi -> I (down a third)
+  assert.ok(progressionBonus(d, g) > 0.1);
+});
+
+test('The Kesh: bar 12 is D and the last four bars are all G', () => {
+  const abc = makeAbc(
+    '|:G3 GAB|A3 ABd|edd gdd|edB dBA|! GAG GAB|ABA ABd|edd gdd|BAF G3:|! |:B2B d2d|ege dBA|B2B dBG|ABA AGA|! BAB d^cd|ege dBd|gfg aga|bgg g3:|',
+    { key: 'Gmajor', type: 'jig' },
+  );
+  const tune = parse(abc);
+  const bars = extractBars(tune, abc);
+  const { byBar } = detectChords(bars, tune, { meter: '6/8' });
+  const names = soundingChords(bars, byBar);
+  assert.equal(names.length, 16);
+  assert.deepEqual(names.slice(8, 16), [
+    'G',
+    'Em',
+    'G',
+    'D', // bar 12: ABA AGA is harmonised as D, not Am
+    'G',
+    'G',
+    'G',
+    'G',
+  ]);
+});
+
+test('a major-key tune gets a V -> I final cadence bonus', () => {
+  // The third bar (A B A B) is ambiguous between G and D; without the cadence
+  // bonus the smoother G wins, with the bonus the final two bars become D G.
+  const abc = makeAbc('|:G2G2G2G2|G2G2G2G2|A2B2A2B2|G2G2G2G2|', { key: 'Gmajor' });
+  const tune = parse(abc);
+  const bars = extractBars(tune, abc);
+  const noBonus = detectChords(bars, tune, { meter: '4/4', finalCadenceBonus: 0 });
+  assert.deepEqual(soundingChords(bars, noBonus.byBar), ['G', 'G', 'G', 'G']);
+  const withBonus = detectChords(bars, tune, { meter: '4/4' });
+  assert.deepEqual(soundingChords(bars, withBonus.byBar), ['G', 'G', 'D', 'G']);
 });
 
 test('detectChords returns no chords when there are no bars with notes', () => {

@@ -44,11 +44,43 @@ const MODE_INTERVALS = {
   locrian: [0, 1, 3, 5, 6, 8, 10],
 };
 
-const CHORD_TONE_VALUES = { root: 1.0, third: 0.85, fifth: 0.7, other: -1.0 };
+// Chord tones are nearly equally consonant against a melody note; a slight
+// root > third > fifth preference is enough without letting a chord win just
+// because the melody repeatedly lands on its root (e.g. Am vs D on A-A-G-A).
+const CHORD_TONE_VALUES = { root: 1.0, third: 0.96, fifth: 0.92, other: -1.0 };
 const TONIC_FIRST_BAR_BONUS = 0.08;
 const TONIC_LAST_BAR_BONUS = 0.5; // when the final melody note is the tonic
 const TONIC_LAST_BAR_SOFT_BONUS = 0.1;
-const DEFAULT_CHANGE_PENALTY = 0.18;
+const DEFAULT_CHANGE_PENALTY = 0.22;
+/** Extra bonus for a final V -> I cadence in a major key. */
+const FINAL_CADENCE_BONUS = 0.25;
+
+/**
+ * Functional-harmony bonus for moving from one diatonic degree to another
+ * (scale-degree difference modulo 7).  Root motion up a fourth / down a fifth
+ * (V->I, ii->V, ...) is strongest, then up a fifth / down a fourth, thirds,
+ * and steps.  The previous/next chord names do not matter, only scale degrees.
+ */
+const PROGRESSION_BONUS = {
+  0: 0, // same chord (handled by the change penalty)
+  1: 0.03, // up a step (I->ii, V->vi, VII->i in dorian, ...)
+  2: 0.04, // up a third
+  3: 0.16, // up a fourth / down a fifth (V->I, ii->V, I->IV, ...)
+  4: 0.08, // up a fifth / down a fourth (I->V, IV->I, ...)
+  5: 0.04, // down a third (I->vi, V->iii, ...)
+  6: 0.03, // down a step (i->VII, ii->I, ...)
+};
+
+export function progressionBonus(
+  previousChord,
+  nextChord,
+  bonuses = PROGRESSION_BONUS,
+) {
+  if (!previousChord || !nextChord) return 0;
+  if (previousChord.name === nextChord.name) return 0;
+  const diff = (((nextChord.degree - previousChord.degree) % 7) + 7) % 7;
+  return bonuses[diff] ?? 0;
+}
 
 export function mod12(value) {
   return ((value % 12) + 12) % 12;
@@ -161,7 +193,7 @@ function noteStress(note, beat) {
 }
 
 /** How well a chord fits the notes of one bar, in roughly [-1, 1]. */
-export function chordFit(chord, bar, meter = '4/4') {
+export function chordFit(chord, bar, meter = '4/4', toneValues = CHORD_TONE_VALUES) {
   const beat = beatUnit(meter);
   let totalWeight = 0;
   let score = 0;
@@ -170,10 +202,10 @@ export function chordFit(chord, bar, meter = '4/4') {
     const weight = note.duration * noteStress(note, beat);
     totalWeight += weight;
     let value;
-    if (pc === chord.rootPc) value = CHORD_TONE_VALUES.root;
-    else if (pc === chord.thirdPc) value = CHORD_TONE_VALUES.third;
-    else if (pc === chord.fifthPc) value = CHORD_TONE_VALUES.fifth;
-    else value = CHORD_TONE_VALUES.other;
+    if (pc === chord.rootPc) value = toneValues.root;
+    else if (pc === chord.thirdPc) value = toneValues.third;
+    else if (pc === chord.fifthPc) value = toneValues.fifth;
+    else value = toneValues.other;
     score += weight * value;
   }
   return totalWeight > 0 ? score / totalWeight : -Infinity;
@@ -188,7 +220,13 @@ export function chordFit(chord, bar, meter = '4/4') {
  * @returns {{byBar: (object|null)[], chords: object[], keyInfo: object}}
  */
 export function detectChords(bars, parsedTune, options = {}) {
-  const { meter = '4/4', changePenalty = DEFAULT_CHANGE_PENALTY } = options;
+  const {
+    meter = '4/4',
+    changePenalty = DEFAULT_CHANGE_PENALTY,
+    toneValues = CHORD_TONE_VALUES,
+    progressionBonuses = PROGRESSION_BONUS,
+    finalCadenceBonus = FINAL_CADENCE_BONUS,
+  } = options;
   const chords = getDiatonicChords(parsedTune);
   const keyInfo = getKeyInfo(parsedTune);
   const byBar = new Array(bars.length).fill(null);
@@ -226,8 +264,8 @@ export function detectChords(bars, parsedTune, options = {}) {
     // repeat sign (end of a part).
     const nextToken = bars[index + 1]?.barToken ?? '';
     const isCadence = isLast || nextToken.includes(':');
-    return chords.map((chord) => {
-      let fit = chordFit(chord, bar, meter);
+    const chordFits = chords.map((chord) => {
+      let fit = chordFit(chord, bar, meter, toneValues);
       if (chord.rootPc === keyInfo.tonicPc) {
         if (isFirst) fit += TONIC_FIRST_BAR_BONUS;
         if (endsOnTonic && isCadence) fit += TONIC_LAST_BAR_BONUS;
@@ -235,19 +273,39 @@ export function detectChords(bars, parsedTune, options = {}) {
       }
       return fit;
     });
+    return chordFits;
   });
 
   // Viterbi over bars: staying on the same chord is free, changing costs a bit.
+  // Transitions also get a functional-harmony bonus by scale-degree motion.
+  const lastBar = harmonizable[harmonizable.length - 1].bar;
+  const lastNote = lastBar.notes[lastBar.notes.length - 1];
+  const finalEndsOnTonic = mod12(lastNote.midi) === keyInfo.tonicPc;
+  const finalCadenceAllowed = finalEndsOnTonic && keyInfo.mode === 'major';
+
   let previous = fits[0].slice();
   const back = [];
   for (let i = 1; i < harmonizable.length; i++) {
     const current = new Array(chords.length).fill(-Infinity);
     const pointers = new Array(chords.length).fill(0);
+    const isFinalBar = i === harmonizable.length - 1;
     for (let c = 0; c < chords.length; c++) {
       let best = -Infinity;
       let bestPrev = 0;
       for (let p = 0; p < chords.length; p++) {
-        const candidate = previous[p] - (p === c ? 0 : changePenalty);
+        let candidate =
+          previous[p] +
+          progressionBonus(chords[p], chords[c], progressionBonuses) -
+          (p === c ? 0 : changePenalty);
+        // Prefer a V -> I cadence across the final two bars of a major tune.
+        if (
+          isFinalBar &&
+          finalCadenceAllowed &&
+          chords[p].degree === 4 &&
+          chords[c].rootPc === keyInfo.tonicPc
+        ) {
+          candidate += finalCadenceBonus;
+        }
         if (candidate > best) {
           best = candidate;
           bestPrev = p;
