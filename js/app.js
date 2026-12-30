@@ -840,24 +840,9 @@ if ('serviceWorker' in navigator) {
 /* Events + startup                                                    */
 /* ------------------------------------------------------------------ */
 
-let searchDebounce = null;
-
 searchForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  clearTimeout(searchDebounce);
   runSearch(searchInput.value);
-});
-
-searchInput.addEventListener('input', () => {
-  clearTimeout(searchDebounce);
-  const query = searchInput.value.trim();
-  if (query.length === 0) {
-    state.searchSeq += 1;
-    showWelcome();
-    return;
-  }
-  if (query.length < 2) return;
-  searchDebounce = setTimeout(() => runSearch(query), 350);
 });
 
 window.addEventListener('hashchange', () => {
