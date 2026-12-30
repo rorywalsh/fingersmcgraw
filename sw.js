@@ -8,7 +8,7 @@
  * - Navigations are network-first with a cached index.html fallback.
  */
 
-const VERSION = 'fingers-mcgraw-v6';
+const VERSION = 'fingers-mcgraw-v7';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 
@@ -52,6 +52,10 @@ self.addEventListener('activate', (event) => {
       )
       .then(() => self.clients.claim()),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('fetch', (event) => {

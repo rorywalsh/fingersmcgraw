@@ -51,7 +51,8 @@ tune online once, it opens offline with the AI fingering engine too. Tunes can
 also be saved on-device with the **☆ Save** button; they appear under **Saved
 tunes** in the sidebar and keep their own copy of the tune data so they reopen
 offline. Bump `VERSION` in `sw.js` when changing shell assets so clients pick up
-the update.
+the update. The footer's **Update app** link checks for a new service worker from
+inside the installed app and reloads once the new version has activated.
 
 Dynamic mobile layout (≤ 860 px):
 

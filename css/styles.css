@@ -766,6 +766,31 @@ button:focus-visible {
   text-decoration: underline;
 }
 
+.footer-link {
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.footer-link:hover {
+  text-decoration: underline;
+}
+
+.footer-link:disabled {
+  color: var(--ink-soft);
+  cursor: default;
+  text-decoration: none;
+}
+
+.footer-status {
+  margin-left: 4px;
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 860px) {

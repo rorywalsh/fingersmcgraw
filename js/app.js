@@ -986,6 +986,87 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+async function updateInstalledApp() {
+  const button = document.getElementById('update-app');
+  const status = document.getElementById('update-status');
+  const setStatusText = (text) => {
+    if (status) status.textContent = text;
+  };
+  if (button) button.disabled = true;
+  setStatusText('Checking for updates…');
+
+  try {
+    if (!('serviceWorker' in navigator)) {
+      window.location.reload();
+      return;
+    }
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) {
+      window.location.reload();
+      return;
+    }
+
+    let controllerChanged = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      controllerChanged = true;
+    });
+
+    const activateWaiting = (worker) => {
+      if (worker && (worker.state === 'installed' || worker.state === 'waiting')) {
+        worker.postMessage({ type: 'SKIP_WAITING' });
+      }
+    };
+
+    activateWaiting(registration.waiting);
+    let worker = registration.waiting || registration.installing;
+    if (!worker) {
+      await registration.update();
+      worker = registration.waiting || registration.installing;
+      activateWaiting(worker);
+    }
+
+    if (worker) {
+      await new Promise((resolve) => {
+        if (worker.state === 'activated' || worker.state === 'redundant') {
+          resolve();
+          return;
+        }
+        const onStateChange = () => {
+          if (worker.state === 'installed') {
+            worker.postMessage({ type: 'SKIP_WAITING' });
+          } else if (worker.state === 'activated' || worker.state === 'redundant') {
+            worker.removeEventListener('statechange', onStateChange);
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        const timer = setTimeout(() => {
+          worker.removeEventListener('statechange', onStateChange);
+          resolve();
+        }, 8000);
+        worker.addEventListener('statechange', onStateChange);
+        onStateChange();
+      });
+    }
+
+    if (controllerChanged || worker?.state === 'activated') {
+      window.location.reload();
+      return;
+    }
+
+    setStatusText('App is up to date');
+    if (button) button.disabled = false;
+  } catch (error) {
+    console.warn('Update check failed:', error);
+    setStatusText("Couldn't check for updates");
+    if (button) button.disabled = false;
+  }
+}
+
+document.getElementById('update-app')?.addEventListener('click', () => {
+  updateInstalledApp();
+});
+
 /* ------------------------------------------------------------------ */
 /* Events + startup                                                    */
 /* ------------------------------------------------------------------ */
