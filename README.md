@@ -1,5 +1,7 @@
 # Fingers McGraw
 
+**Live site:** [https://rorywalsh.github.io/fingersmcgraw/](https://rorywalsh.github.io/fingersmcgraw/)
+
 Search [thesession.org](https://thesession.org) for traditional tunes and view
 their sheet music with automatically generated **right-hand piano fingering** and
 **basic chord symbols**. Fingerings come from a bundled **Lumikey Transformer**
