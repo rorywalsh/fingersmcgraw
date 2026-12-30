@@ -14,7 +14,6 @@ import {
   getPlaybackPosition,
   isPlaying,
   playEvents,
-  remainingEvents,
   stopPlayback,
 } from './playback.js';
 import { detectChords, getKeyInfo } from './chords.js';
@@ -533,20 +532,22 @@ function getCurrentPlaybackEvents() {
 
   try {
     const rawBars = extractBars(parsed, abc);
-    return buildPlaybackEvents(rawBars).events;
+    return buildPlaybackEvents(rawBars);
   } catch (error) {
     console.warn('Could not build playback sequence.', error);
     return null;
   }
 }
 
-async function startPlayback(events) {
-  if (!Array.isArray(events) || events.length === 0) return;
+async function startPlayback(playback, startPosition = 0) {
+  if (!playback || !Array.isArray(playback.events) || playback.events.length === 0) return;
   try {
     setPlayButtonState(true);
-    await playEvents(events, {
+    await playEvents(playback.events, {
       bpm: state.playbackBpm,
-      onEnded: () => setPlayButtonState(false),
+      loop: true,
+      loopDuration: playback.totalDuration,
+      startPosition,
     });
   } catch (error) {
     console.warn('Playback failed:', error);
@@ -566,12 +567,9 @@ async function togglePlayback() {
 /** Restart from the current musical position at the newly selected tempo. */
 async function restartPlaybackAtCurrentPosition() {
   const position = getPlaybackPosition();
-  const events = getCurrentPlaybackEvents();
-  if (!events) return;
-  const remaining = remainingEvents(events, position);
-  // If only the final decay tail is left, let it ring out naturally.
-  if (remaining.length === 0) return;
-  await startPlayback(remaining);
+  const playback = getCurrentPlaybackEvents();
+  if (!playback) return;
+  await startPlayback(playback, position);
 }
 
 /* ------------------------------------------------------------------ */

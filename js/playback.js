@@ -175,10 +175,26 @@ export function getPlaybackPosition() {
  *
  * @param {{midi: number, start: number, duration: number}[]} events
  *   `start` and `duration` are in whole-note units.
- * @param {{bpm?: number, onEnded?: () => void}} [options]
+ * @param {{
+ *   bpm?: number,
+ *   onEnded?: () => void,
+ *   loop?: boolean,
+ *   loopDuration?: number,
+ *   startPosition?: number,
+ * }} [options]
+ *   When `loop` is true, playback repeats indefinitely (until
+ *   stopPlayback()) every `loopDuration` whole-note units, starting from
+ *   `startPosition` on the first pass. If `loopDuration` is omitted the end of
+ *   the last event is used.
  */
 export async function playEvents(events, options = {}) {
-  const { bpm = 120, onEnded = null } = options;
+  const {
+    bpm = 120,
+    onEnded = null,
+    loop = false,
+    loopDuration = null,
+    startPosition = 0,
+  } = options;
   stopPlayback();
   if (!Array.isArray(events) || events.length === 0) return;
   const requestId = playRequestSeq;
@@ -209,45 +225,68 @@ export async function playEvents(events, options = {}) {
   const nodes = [];
   let endAt = startAt + 0.2;
 
+  let eventSpan = 0;
   for (const event of events) {
-    if (!Number.isFinite(event.midi)) continue;
-    const when = startAt + event.start * secondsPerWhole;
-    const durationSec = Math.max(0.04, event.duration * secondsPerWhole);
-    const frequency = 440 * 2 ** ((event.midi - 69) / 12);
-
-    // Harp strings ring after the pluck: decay scales with the written note
-    // length, with lower strings ringing a little longer than high ones.
-    let decay = 0.45 + durationSec * 1.8;
-    if (event.midi < 60) decay *= 1.15;
-    else if (event.midi > 76) decay *= 0.85;
-    decay = Math.min(2.6, Math.max(0.45, decay));
-
-    const oscillator = ctx.createOscillator();
-    oscillator.setPeriodicWave(wave);
-    oscillator.frequency.setValueAtTime(frequency, when);
-
-    const gain = ctx.createGain();
-    // Gentle velocity shading: high notes slightly softer.
-    const peak = 0.2 * (event.midi > 79 ? 0.85 : 1);
-    gain.gain.setValueAtTime(0.0001, when);
-    gain.gain.linearRampToValueAtTime(peak, when + attack);
-    gain.gain.exponentialRampToValueAtTime(0.0001, when + attack + decay);
-
-    oscillator.connect(gain);
-    gain.connect(master);
-    oscillator.start(when);
-    const stopTime = when + attack + decay + 0.03;
-    oscillator.stop(stopTime);
-    nodes.push({ oscillator, gain });
-
-    if (stopTime > endAt) endAt = stopTime;
+    const eventEnd = event.start + event.duration;
+    if (eventEnd > eventSpan) eventSpan = eventEnd;
   }
+  const cycleDuration =
+    Number.isFinite(loopDuration) && loopDuration > 0 ? loopDuration : eventSpan;
+  if (loop && !(cycleDuration > 0)) return;
+
+  const rawOffset = Number.isFinite(startPosition) ? startPosition : 0;
+  const offset = loop
+    ? ((rawOffset % cycleDuration) + cycleDuration) % cycleDuration
+    : 0;
+
+  function scheduleEvents(list, cycleStart) {
+    for (const event of list) {
+      if (!Number.isFinite(event.midi)) continue;
+      const when = cycleStart + event.start * secondsPerWhole;
+      const durationSec = Math.max(0.04, event.duration * secondsPerWhole);
+      const frequency = 440 * 2 ** ((event.midi - 69) / 12);
+
+      // Harp strings ring after the pluck: decay scales with the written note
+      // length, with lower strings ringing a little longer than high ones.
+      let decay = 0.45 + durationSec * 1.8;
+      if (event.midi < 60) decay *= 1.15;
+      else if (event.midi > 76) decay *= 0.85;
+      decay = Math.min(2.6, Math.max(0.45, decay));
+
+      const oscillator = ctx.createOscillator();
+      oscillator.setPeriodicWave(wave);
+      oscillator.frequency.setValueAtTime(frequency, when);
+
+      const gain = ctx.createGain();
+      // Gentle velocity shading: high notes slightly softer.
+      const peak = 0.2 * (event.midi > 79 ? 0.85 : 1);
+      gain.gain.setValueAtTime(0.0001, when);
+      gain.gain.linearRampToValueAtTime(peak, when + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, when + attack + decay);
+
+      oscillator.connect(gain);
+      gain.connect(master);
+      oscillator.start(when);
+      const stopTime = when + attack + decay + 0.03;
+      oscillator.stop(stopTime);
+      nodes.push({ oscillator, gain, stopTime });
+
+      if (stopTime > endAt) endAt = stopTime;
+    }
+  }
+
+  // First pass starts at `offset` into the tune (used when changing tempo
+  // mid-playback); subsequent passes start from the beginning.
+  const firstEvents = offset > 0 ? remainingEvents(events, offset) : events;
+  scheduleEvents(firstEvents, startAt);
 
   const playback = {
     stopped: false,
     timer: null,
     getPosition() {
-      return Math.max(0, (ctx.currentTime - startAt) / secondsPerWhole);
+      const elapsed = Math.max(0, (ctx.currentTime - startAt) / secondsPerWhole);
+      if (!loop) return elapsed;
+      return (offset + elapsed) % cycleDuration;
     },
     stop() {
       if (this.stopped) return;
@@ -280,6 +319,33 @@ export async function playEvents(events, options = {}) {
   };
 
   activePlayback = playback;
+
+  if (loop) {
+    // Keep a short rolling window of the repeat scheduled ahead so loops are
+    // seamless even if timers are delayed a little.
+    const scheduleAheadSeconds = 3;
+    const cycleSeconds = cycleDuration * secondsPerWhole;
+    let nextCycleStart =
+      startAt + Math.max(0, cycleDuration - offset) * secondsPerWhole;
+
+    const scheduleAhead = () => {
+      if (playback.stopped) return;
+      const horizon = ctx.currentTime + scheduleAheadSeconds;
+      while (nextCycleStart <= horizon) {
+        scheduleEvents(events, nextCycleStart);
+        nextCycleStart += cycleSeconds;
+      }
+      // Drop finished notes so scheduled-node bookkeeping does not grow forever.
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        if (nodes[i].stopTime < ctx.currentTime - 0.5) nodes.splice(i, 1);
+      }
+      const delaySeconds = nextCycleStart - ctx.currentTime - scheduleAheadSeconds;
+      playback.timer = setTimeout(scheduleAhead, Math.max(10, delaySeconds * 1000));
+    };
+    scheduleAhead();
+    return;
+  }
+
   const remainingMs = Math.max(0, (endAt - ctx.currentTime) * 1000) + 60;
   playback.timer = setTimeout(() => {
     if (playback.stopped) return;
