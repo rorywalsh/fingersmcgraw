@@ -47,8 +47,11 @@ Fingers McGraw is an installable Progressive Web App (`manifest.webmanifest`,
 Offline behaviour: the service worker precaches the app shell (HTML, CSS, JS,
 abcjs, icons) and runtime-caches the Lumikey ONNX model, ONNX Runtime WASM and
 previously viewed thesession.org JSON responses on first use. After visiting a
-tune online once, it opens offline with the AI fingering engine too. Bump
-`VERSION` in `sw.js` when changing shell assets so clients pick up the update.
+tune online once, it opens offline with the AI fingering engine too. Tunes can
+also be saved on-device with the **☆ Save** button; they appear under **Saved
+tunes** in the sidebar and keep their own copy of the tune data so they reopen
+offline. Bump `VERSION` in `sw.js` when changing shell assets so clients pick up
+the update.
 
 Dynamic mobile layout (≤ 860 px):
 
@@ -368,7 +371,7 @@ test/                   node:test unit tests
   left-hand accompaniment patterns.
 - Optional Python backend using PianoPlayer for comparison/override.
 - Audio preview (abcjs synth).
-- Persisting last search, favorites or a practice list.
+- Persisting last search or a practice list.
 - Fingering for ornaments (rolls, cuts, grace notes) instead of skipping them.
 
 ## Credits

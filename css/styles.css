@@ -286,6 +286,17 @@ button:focus-visible {
   color: var(--ink);
 }
 
+.btn-saved,
+.btn-saved:hover {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: #b9d6ca;
+}
+
+.btn-saved:hover {
+  background: #d3e7de;
+}
+
 /* ---------- Layout ---------- */
 
 .layout {
@@ -311,6 +322,59 @@ button:focus-visible {
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   overflow: hidden;
+}
+
+.saved-panel {
+  margin-bottom: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.saved-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.saved-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.saved-row .result-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.saved-remove {
+  flex: 0 0 auto;
+  width: 34px;
+  padding: 0;
+  font: inherit;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.saved-remove:hover {
+  color: var(--danger);
+  background: #f8e8e4;
+}
+
+@media (max-width: 760px) {
+  .saved-list {
+    max-height: none;
+  }
 }
 
 .welcome {

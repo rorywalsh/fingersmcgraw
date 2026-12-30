@@ -19,6 +19,7 @@ import {
 import { detectChords, getKeyInfo } from './chords.js';
 
 const API_BASE = 'https://thesession.org';
+const SAVED_TUNES_KEY = 'fingers-mcgraw:saved-tunes';
 const SUGGESTIONS = [
   "Cooley's",
   'The Kesh',
@@ -31,6 +32,7 @@ const SUGGESTIONS = [
 const searchForm = document.getElementById('search-form');
 const searchInput = document.getElementById('search-input');
 const resultsPanel = document.getElementById('results-panel');
+const savedPanel = document.getElementById('saved-panel');
 const tuneHeader = document.getElementById('tune-header');
 const sheetStatus = document.getElementById('sheet-status');
 const sheetMusic = document.getElementById('sheet-music');
@@ -53,9 +55,46 @@ const state = {
   showChords: true,
   playbackBpm: 120,
   tuneCache: new Map(),
+  savedTunes: loadSavedTunes(),
   searchSeq: 0,
   tuneSeq: 0,
 };
+
+function loadSavedTunes() {
+  try {
+    const raw = window.localStorage.getItem(SAVED_TUNES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry) => entry && Number.isInteger(Number(entry.id)) && typeof entry.name === 'string')
+      .map((entry) => ({
+        ...entry,
+        id: Number(entry.id),
+        settingIndex: Number.isInteger(entry.settingIndex) && entry.settingIndex >= 0 ? entry.settingIndex : 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedTunes() {
+  try {
+    window.localStorage.setItem(SAVED_TUNES_KEY, JSON.stringify(state.savedTunes));
+    return true;
+  } catch (error) {
+    // If storage is full, keep the saved-tune list even if we have to drop
+    // the embedded tune copies (the service worker still caches them).
+    try {
+      const metadataOnly = state.savedTunes.map(({ tune, ...rest }) => rest);
+      window.localStorage.setItem(SAVED_TUNES_KEY, JSON.stringify(metadataOnly));
+      return true;
+    } catch {
+      console.warn('Could not save tunes on this device:', error);
+      return false;
+    }
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Small DOM helpers                                                   */
@@ -224,6 +263,102 @@ function renderResultsSelection() {
   }
 }
 
+function renderSavedPanel() {
+  if (!savedPanel) return;
+  if (state.savedTunes.length === 0) {
+    savedPanel.hidden = true;
+    savedPanel.replaceChildren();
+    return;
+  }
+  const count = state.savedTunes.length;
+  const list = h(
+    'ul',
+    { class: 'saved-list' },
+    state.savedTunes.map((entry) =>
+      h(
+        'li',
+        { class: 'saved-row' },
+        h(
+          'button',
+          {
+            class: 'result-item saved-open',
+            type: 'button',
+            dataset: { id: String(entry.id) },
+            onClick: () => openTune(entry.id, { settingIndex: entry.settingIndex }),
+          },
+          h('span', { class: 'result-name', text: entry.name }),
+          entry.alias ? h('span', { class: 'result-alias', text: `also known as ${entry.alias}` }) : null,
+          h('span', { class: 'result-meta' },
+            h('span', { class: 'badge badge-green', text: entry.type || 'tune' }),
+          ),
+        ),
+        h('button', {
+          class: 'saved-remove',
+          type: 'button',
+          text: '×',
+          title: 'Remove from saved tunes',
+          'aria-label': `Remove ${entry.name} from saved tunes`,
+          onClick: () => removeSavedTune(entry.id),
+        }),
+      ),
+    ),
+  );
+  savedPanel.replaceChildren(
+    resultsHeading('Saved tunes', `${count} ${count === 1 ? 'tune' : 'tunes'}`),
+    list,
+  );
+  savedPanel.hidden = false;
+}
+
+function isTuneSaved(id) {
+  return state.savedTunes.some((entry) => entry.id === Number(id));
+}
+
+function updateSaveButton() {
+  const button = document.getElementById('save-tune-button');
+  if (!button || !state.tune) return;
+  const saved = isTuneSaved(state.tune.id);
+  button.textContent = saved ? '★ Saved' : '☆ Save';
+  button.classList.toggle('btn-saved', saved);
+  button.setAttribute('aria-pressed', saved ? 'true' : 'false');
+}
+
+function removeSavedTune(id) {
+  const numericId = Number(id);
+  state.savedTunes = state.savedTunes.filter((entry) => entry.id !== numericId);
+  persistSavedTunes();
+  renderSavedPanel();
+  updateSaveButton();
+}
+
+function toggleSavedTune() {
+  if (!state.tune) return;
+  const id = Number(state.tune.id);
+  if (isTuneSaved(id)) {
+    removeSavedTune(id);
+    return;
+  }
+  state.savedTunes.unshift({
+    id,
+    name: state.tune.name,
+    type: state.tune.type || 'tune',
+    alias: state.tune.aliases?.[0] || '',
+    settingIndex: state.settingIndex,
+    savedAt: Date.now(),
+    tune: state.tune,
+  });
+  persistSavedTunes();
+  renderSavedPanel();
+  updateSaveButton();
+}
+
+function updateSavedTuneSetting(id, settingIndex) {
+  const entry = state.savedTunes.find((item) => item.id === Number(id));
+  if (!entry) return;
+  entry.settingIndex = settingIndex;
+  persistSavedTunes();
+}
+
 /* ------------------------------------------------------------------ */
 /* Searching and opening tunes                                         */
 /* ------------------------------------------------------------------ */
@@ -258,13 +393,20 @@ async function runSearch(rawQuery) {
 
 async function fetchTune(id) {
   if (state.tuneCache.has(id)) return state.tuneCache.get(id);
-  const response = await fetch(`${API_BASE}/tunes/${id}?format=json`);
-  if (!response.ok) {
-    throw new Error(`thesession.org responded with HTTP ${response.status}.`);
+  const saved = state.savedTunes.find((entry) => entry.id === Number(id));
+  try {
+    const response = await fetch(`${API_BASE}/tunes/${id}?format=json`);
+    if (!response.ok) {
+      throw new Error(`thesession.org responded with HTTP ${response.status}.`);
+    }
+    const tune = await response.json();
+    state.tuneCache.set(id, tune);
+    return tune;
+  } catch (error) {
+    // Saved tunes carry their own tune data so they open offline.
+    if (saved?.tune) return saved.tune;
+    throw error;
   }
-  const tune = await response.json();
-  state.tuneCache.set(id, tune);
-  return tune;
 }
 
 async function openTune(id, options = {}) {
@@ -348,6 +490,7 @@ function renderTuneHeader() {
       onChange: (event) => {
         stopPlaybackAndReset();
         state.settingIndex = Number(event.target.value);
+        updateSavedTuneSetting(state.tune.id, state.settingIndex);
         renderSheet();
         updateHash();
       },
@@ -452,6 +595,15 @@ function renderTuneHeader() {
         text: '▶ Play',
         'aria-pressed': 'false',
         onClick: () => togglePlayback(),
+      }),
+      h('button', {
+        id: 'save-tune-button',
+        class: isTuneSaved(tune.id) ? 'btn btn-ghost btn-saved' : 'btn btn-ghost',
+        type: 'button',
+        text: isTuneSaved(tune.id) ? '★ Saved' : '☆ Save',
+        title: 'Save this tune on this device for quick access',
+        'aria-pressed': isTuneSaved(tune.id) ? 'true' : 'false',
+        onClick: () => toggleSavedTune(),
       }),
       h('button', {
         class: 'btn btn-ghost',
@@ -854,6 +1006,7 @@ window.addEventListener('beforeunload', () => stopPlayback());
 
 function init() {
   showWelcome();
+  renderSavedPanel();
   setMobileView('search');
   sheetMusic.replaceChildren(
     sheetPlaceholder('𝄞', 'Search for a tune to see its sheet music, suggested right-hand fingering and basic chords.'),
