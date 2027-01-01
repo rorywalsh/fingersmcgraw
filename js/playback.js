@@ -109,105 +109,6 @@ let sharedContext = null;
 const harpBufferCache = new Map();
 const MAX_CACHED_BUFFERS = 96;
 
-/* ------------------------------------------------------------------ */
-/* Hidden companion <audio> for OS media controls / background audio  */
-/* ------------------------------------------------------------------ */
-
-// Android Chrome only shows lock-screen / notification media controls (and
-// grants background audio focus) when an HTMLMediaElement is playing; a bare
-// Web Audio AudioContext does not qualify.  We keep a tiny, nearly-silent
-// looping WAV playing through a hidden <audio> element alongside the synth so
-// the browser treats the page as active media.  No notification permission is
-// involved.
-let companionAudio = null;
-
-function createCompanionAudioUrl() {
-  const sampleRate = 8000;
-  const seconds = 6; // Chrome only shows media controls for >5s media
-  const sampleCount = sampleRate * seconds;
-  const bytes = new Uint8Array(44 + sampleCount);
-  const view = new DataView(bytes.buffer);
-  const writeStr = (offset, text) => {
-    for (let i = 0; i < text.length; i += 1) bytes[offset + i] = text.charCodeAt(i);
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + sampleCount, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true); // fmt chunk size
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate, true); // byte rate (8-bit mono)
-  view.setUint16(32, 1, true); // block align
-  view.setUint16(34, 8, true); // bits per sample
-  writeStr(36, 'data');
-  view.setUint32(40, sampleCount, true);
-  // 30 Hz sine at ±1 LSB: inaudible, but not digital silence.
-  for (let i = 0; i < sampleCount; i += 1) {
-    const value = 128 + Math.round(Math.sin((2 * Math.PI * 30 * i) / sampleRate));
-    bytes[44 + i] = Math.max(0, Math.min(255, value));
-  }
-  return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
-}
-
-function getCompanionAudio() {
-  if (companionAudio) return companionAudio;
-  if (
-    typeof Audio !== 'function' ||
-    typeof Blob !== 'function' ||
-    typeof URL === 'undefined' ||
-    typeof document === 'undefined'
-  ) {
-    return null;
-  }
-  try {
-    const audio = new Audio(createCompanionAudioUrl());
-    audio.loop = true;
-    audio.preload = 'auto';
-    audio.setAttribute('playsinline', '');
-    audio.setAttribute('aria-hidden', 'true');
-    audio.tabIndex = -1;
-    audio.style.position = 'absolute';
-    audio.style.width = '0';
-    audio.style.height = '0';
-    audio.style.opacity = '0';
-    audio.style.pointerEvents = 'none';
-    if (document.body) document.body.appendChild(audio);
-    companionAudio = audio;
-    return audio;
-  } catch {
-    return null;
-  }
-}
-
-function startCompanionAudio() {
-  const audio = getCompanionAudio();
-  if (!audio) return;
-  try {
-    if (audio.paused) {
-      const started = audio.play();
-      if (started && typeof started.catch === 'function') {
-        started.catch(() => {
-          // Autoplay blocked; the next user-initiated play will retry.
-        });
-      }
-    }
-  } catch {
-    // Ignore audio element failures; synth playback still works.
-  }
-}
-
-function stopCompanionAudio() {
-  if (!companionAudio) return;
-  try {
-    companionAudio.pause();
-    companionAudio.currentTime = 0;
-  } catch {
-    // Ignore.
-  }
-}
-
 /** Small deterministic PRNG so every pluck of a pitch sounds the same. */
 function makeRandom(seed) {
   let state = seed >>> 0;
@@ -468,9 +369,6 @@ export async function playEvents(events, options = {}) {
   const requestId = playRequestSeq;
 
   const ctx = getAudioContext();
-  // Start the companion <audio> inside the original user gesture so the OS
-  // media session and lock-screen controls stay active.
-  startCompanionAudio();
   try {
     if (ctx.state === 'suspended') await ctx.resume();
   } catch {
@@ -548,10 +446,7 @@ export async function playEvents(events, options = {}) {
   }
   const cycleDuration =
     Number.isFinite(loopDuration) && loopDuration > 0 ? loopDuration : eventSpan;
-  if (loop && !(cycleDuration > 0)) {
-    stopCompanionAudio();
-    return;
-  }
+  if (loop && !(cycleDuration > 0)) return;
 
   const rawOffset = Number.isFinite(startPosition) ? startPosition : 0;
   const offset = loop
@@ -602,7 +497,6 @@ export async function playEvents(events, options = {}) {
       if (this.stopped) return;
       this.stopped = true;
       if (this.timer) clearTimeout(this.timer);
-      stopCompanionAudio();
       const now = ctx.currentTime;
       try {
         master.gain.cancelScheduledValues(now);
