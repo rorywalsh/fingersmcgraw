@@ -387,6 +387,21 @@ export async function playEvents(events, options = {}) {
   const nodes = [];
   let endAt = startAt + 0.2;
 
+  // Once a note finishes, tear down its little source → gain → panner chain so
+  // finished voices do not linger connected to the graph during long loops.
+  function releaseNode(node) {
+    if (node.released) return;
+    node.released = true;
+    for (const audioNode of [node.source, node.gain, node.panner]) {
+      if (!audioNode) continue;
+      try {
+        audioNode.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    }
+  }
+
   let eventSpan = 0;
   for (const event of events) {
     const eventEnd = event.start + event.duration;
@@ -422,18 +437,22 @@ export async function playEvents(events, options = {}) {
 
       source.connect(gain);
       let output = gain;
+      let panner = null;
       if (typeof ctx.createStereoPanner === 'function') {
-        const panner = ctx.createStereoPanner();
+        panner = ctx.createStereoPanner();
         panner.pan.value = Math.max(-0.32, Math.min(0.32, (event.midi - 64) / 60));
         gain.connect(panner);
         output = panner;
       }
       output.connect(master);
 
+      const entry = { source, gain, panner, stopTime: 0, released: false };
+      source.onended = () => releaseNode(entry);
       source.start(when);
       const stopTime = when + source.buffer.duration + 0.02;
+      entry.stopTime = stopTime;
       source.stop(stopTime);
-      nodes.push({ source, gain, stopTime });
+      nodes.push(entry);
 
       if (stopTime > endAt) endAt = stopTime;
     }
@@ -472,6 +491,8 @@ export async function playEvents(events, options = {}) {
         }
       }
       setTimeout(() => {
+        for (const node of nodes) releaseNode(node);
+        nodes.length = 0;
         try {
           master.disconnect();
           filter.disconnect();
@@ -501,9 +522,13 @@ export async function playEvents(events, options = {}) {
         scheduleEvents(events, nextCycleStart);
         nextCycleStart += cycleSeconds;
       }
-      // Drop finished notes so scheduled-node bookkeeping does not grow forever.
+      // Drop and disconnect finished notes so scheduled voices do not pile up
+      // in the audio graph during long playback.
       for (let i = nodes.length - 1; i >= 0; i -= 1) {
-        if (nodes[i].stopTime < ctx.currentTime - 0.5) nodes.splice(i, 1);
+        if (nodes[i].stopTime < ctx.currentTime - 0.5) {
+          releaseNode(nodes[i]);
+          nodes.splice(i, 1);
+        }
       }
       const delaySeconds = nextCycleStart - ctx.currentTime - scheduleAheadSeconds;
       playback.timer = setTimeout(scheduleAhead, Math.max(10, delaySeconds * 1000));
