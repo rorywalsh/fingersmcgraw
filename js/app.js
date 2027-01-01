@@ -24,7 +24,7 @@ import {
 } from './playlist.js';
 
 const API_BASE = 'https://thesession.org';
-const APP_VERSION = 'v21';
+const APP_VERSION = 'v22';
 const SAVED_TUNES_KEY = 'fingers-mcgraw:saved-tunes';
 const SUGGESTIONS = [
   "Cooley's",
@@ -62,6 +62,7 @@ const state = {
   showChords: true,
   playbackBpm: 120,
   savedPlaylist: null,
+  sheetStale: false,
   tuneCache: new Map(),
   savedTunes: loadSavedTunes(),
   searchSeq: 0,
@@ -353,6 +354,22 @@ function renderSavedPanel() {
     container,
   );
   savedPanel.hidden = false;
+  updateSavedPlayingHighlight();
+}
+
+function updateSavedPlayingHighlight() {
+  if (!savedPanel) return;
+  const activeId =
+    state.tune && (isPlaying() || state.savedPlaylist)
+      ? String(state.tune.id)
+      : null;
+  for (const item of savedPanel.querySelectorAll('.saved-open')) {
+    const isPlayingTune = activeId !== null && item.dataset.id === activeId;
+    if (isPlayingTune) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
+    const row = item.closest('.saved-row');
+    if (row) row.classList.toggle('is-playing', isPlayingTune);
+  }
 }
 
 function isTuneSaved(id) {
@@ -454,17 +471,30 @@ async function fetchTune(id) {
   }
 }
 
-function selectTuneForDisplay(tune, settingIndex) {
+function shouldRenderSheetNow() {
+  const mobileLayout = window.matchMedia?.('(max-width: 860px)').matches === true;
+  return !mobileLayout || document.body.dataset.view === 'sheet';
+}
+
+function selectTuneForDisplay(tune, settingIndex, options = {}) {
+  const { keepView = false } = options;
   const settings = Array.isArray(tune.settings) ? tune.settings : [];
   const requested = Number.isInteger(settingIndex) ? settingIndex : 0;
   state.tune = tune;
   state.settingIndex = Math.min(Math.max(0, requested), Math.max(0, settings.length - 1));
 
   setStatus('', null);
-  setMobileView('sheet');
+  if (!keepView) setMobileView('sheet');
   renderTuneHeader();
-  renderSheet();
   updateHash();
+  if (!keepView || shouldRenderSheetNow()) {
+    state.sheetStale = false;
+    renderSheet();
+  } else {
+    // Keep the mobile Tunes tab visible while a saved-tune group plays; the
+    // sheet is rendered lazily when the user switches to the Sheet tab.
+    state.sheetStale = true;
+  }
 }
 
 async function openTune(id, options = {}) {
@@ -704,10 +734,12 @@ function syncFingeringControls() {
 
 function setPlayButtonState(playing) {
   const button = document.getElementById('play-button');
-  if (!button) return;
-  button.textContent = playing ? '■ Stop' : '▶ Play';
-  button.classList.toggle('is-playing', playing);
-  button.setAttribute('aria-pressed', playing ? 'true' : 'false');
+  if (button) {
+    button.textContent = playing ? '■ Stop' : '▶ Play';
+    button.classList.toggle('is-playing', playing);
+    button.setAttribute('aria-pressed', playing ? 'true' : 'false');
+  }
+  updateSavedPlayingHighlight();
 }
 
 let savedPlaylistSeq = 0;
@@ -837,7 +869,8 @@ async function playSavedPlaylistTrack(token) {
     state.tuneCache.set(numericId, tune);
     state.selectedId = numericId;
     renderResultsSelection();
-    selectTuneForDisplay(tune, entry.settingIndex);
+    selectTuneForDisplay(tune, entry.settingIndex, { keepView: true });
+    updateSavedPlayingHighlight();
 
     const playback = getCurrentPlaybackEvents();
     if (!playback || !Array.isArray(playback.events) || playback.events.length === 0) {
@@ -1072,7 +1105,14 @@ function setMobileView(view) {
 }
 
 tabSearch?.addEventListener('click', () => setMobileView('search'));
-tabSheet?.addEventListener('click', () => setMobileView('sheet'));
+tabSheet?.addEventListener('click', () => {
+  setMobileView('sheet');
+  if (state.sheetStale && state.tune) {
+    state.sheetStale = false;
+    renderTuneHeader();
+    renderSheet();
+  }
+});
 
 const isIOSDevice =
   /iphone|ipad|ipod/i.test(navigator.userAgent) ||

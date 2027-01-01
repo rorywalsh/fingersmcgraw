@@ -52,7 +52,10 @@ also be saved on-device with the **☆ Save** button; they appear under **Saved
 tunes** in the sidebar, grouped by tune type (reels, jigs, hornpipes, …), and
 keep their own copy of the tune data so they reopen offline. Each saved-tune
 type group has a **▶ Play** button: it shuffles that group, plays every tune
-three times through in turn without repeating a tune, then stops. Bump `VERSION`
+three times through in turn without repeating a tune, then stops. On mobile the
+Tunes tab stays visible and the currently playing tune is highlighted (`♪`) so
+it can be used as a practice backing track; switching to Sheet renders the
+current tune. Bump `VERSION`
 in `sw.js` when changing shell assets so clients pick up
 the update. The footer's **Update app** link checks for a new service worker from
 inside the installed app and reloads once the new version has activated.

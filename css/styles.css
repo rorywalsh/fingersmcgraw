@@ -395,6 +395,16 @@ button:focus-visible {
   min-width: 0;
 }
 
+.saved-row.is-playing .result-item {
+  background: var(--accent-soft);
+  border-color: #b9d6ca;
+}
+
+.saved-row.is-playing .result-name::before {
+  content: '♪ ';
+  color: var(--accent);
+}
+
 .saved-remove {
   flex: 0 0 auto;
   width: 34px;
