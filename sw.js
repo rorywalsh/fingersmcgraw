@@ -8,7 +8,7 @@
  * - Navigations are network-first with a cached index.html fallback.
  */
 
-const VERSION = 'fingers-mcgraw-v11';
+const VERSION = 'fingers-mcgraw-v12';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 

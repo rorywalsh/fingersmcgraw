@@ -280,8 +280,9 @@ built-in Web Audio synthesizer (`js/playback.js`) — no samples or dependencies
   buffers per pitch. Each note starts with a soft, filtered finger-pluck burst
   and rings through a tuned fractional-delay loop with gentle damping so upper
   harmonics fade faster than the fundamental. Lower strings ring longer, notes
-  are panned slightly by register (baked into stereo buffers), and a quiet pair
-  of filtered echo taps adds a little room warmth at very low CPU cost.
+  are panned slightly by register, and a soft sub-bass sine an octave below
+  adds weight (all baked into cached stereo buffers). A quiet pair of filtered
+  echo taps adds a little room warmth at very low CPU cost.
 - Notes are scheduled from the parsed bar structure, so rests and tuplets keep
   their timing. Simple repeats (`|: … :|`, including basic first/second endings)
   are expanded and played twice; pickups are included.

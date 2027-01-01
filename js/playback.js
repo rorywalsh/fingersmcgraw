@@ -214,6 +214,29 @@ function renderHarpNote(ctx, midi) {
     for (let n = 0; n < length; n += 1) out[n] *= scale;
   }
 
+  // Subtle sub-bass sine an octave below the note, with a soft attack and a
+  // long decay, to give the harp some weight and "umph".  It is baked into the
+  // cached buffer (no extra voice), tapers out around the top of the range
+  // where an octave-below tone is no longer bass, and is skipped for notes too
+  // low to have a usable sub octave.
+  let subWeight = 0;
+  if (midi >= 45 && midi <= 81) {
+    subWeight = midi <= 69 ? 1 : Math.max(0, (81 - midi) / 12);
+  }
+  if (subWeight > 0) {
+    const subFreq = freq / 2;
+    const subAmp = 0.16 * subWeight * 0.92;
+    const subAttack = 0.012;
+    const subDecayTime = t60;
+    const twoPiF = 2 * Math.PI * subFreq;
+    for (let n = 0; n < length; n += 1) {
+      const t = n / sr;
+      const attack = Math.min(1, t / subAttack);
+      const decay = Math.pow(0.001, t / subDecayTime);
+      out[n] += subAmp * attack * decay * Math.sin(twoPiF * t);
+    }
+  }
+
   // Short fade-out at the very end of the buffer to avoid an end click.
   const fade = Math.min(length, Math.floor(sr * 0.06));
   for (let i = 0; i < fade; i += 1) {
@@ -225,7 +248,12 @@ function renderHarpNote(ctx, midi) {
   // each note needs only a single AudioBufferSourceNode at playback time.  On
   // phones, avoiding per-note gain/panner nodes keeps the graph much lighter.
   const register = midi > 79 ? 0.85 : midi < 55 ? 0.95 : 1;
-  const scale = (0.24 * register) / 0.92;
+  let combinedPeak = 0;
+  for (let n = 0; n < length; n += 1) {
+    const abs = Math.abs(out[n]);
+    if (abs > combinedPeak) combinedPeak = abs;
+  }
+  const scale = combinedPeak > 0 ? (0.24 * register) / combinedPeak : 0;
   const pan = Math.max(-0.32, Math.min(0.32, (midi - 64) / 60));
   const angle = ((pan + 1) * Math.PI) / 4;
   const left = Math.cos(angle);
