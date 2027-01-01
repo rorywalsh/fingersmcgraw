@@ -123,7 +123,7 @@ let companionAudio = null;
 
 function createCompanionAudioUrl() {
   const sampleRate = 8000;
-  const seconds = 10; // Chrome only shows media controls for >5s media; 10s is safe
+  const seconds = 6; // Chrome only shows media controls for >5s media
   const sampleCount = sampleRate * seconds;
   const bytes = new Uint8Array(44 + sampleCount);
   const view = new DataView(bytes.buffer);
@@ -148,25 +148,32 @@ function createCompanionAudioUrl() {
     const value = 128 + Math.round(Math.sin((2 * Math.PI * 30 * i) / sampleRate));
     bytes[44 + i] = Math.max(0, Math.min(255, value));
   }
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const base64 = typeof btoa === 'function' ? btoa(binary) : '';
-  return `data:audio/wav;base64,${base64}`;
+  return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
 }
 
 function getCompanionAudio() {
   if (companionAudio) return companionAudio;
-  if (typeof Audio !== 'function' || typeof document === 'undefined') return null;
+  if (
+    typeof Audio !== 'function' ||
+    typeof Blob !== 'function' ||
+    typeof URL === 'undefined' ||
+    typeof document === 'undefined'
+  ) {
+    return null;
+  }
   try {
     const audio = new Audio(createCompanionAudioUrl());
     audio.loop = true;
     audio.preload = 'auto';
-    audio.volume = 1;
     audio.setAttribute('playsinline', '');
     audio.setAttribute('aria-hidden', 'true');
     audio.tabIndex = -1;
+    audio.style.position = 'absolute';
+    audio.style.width = '0';
+    audio.style.height = '0';
+    audio.style.opacity = '0';
+    audio.style.pointerEvents = 'none';
+    if (document.body) document.body.appendChild(audio);
     companionAudio = audio;
     return audio;
   } catch {
@@ -177,13 +184,6 @@ function getCompanionAudio() {
 function startCompanionAudio() {
   const audio = getCompanionAudio();
   if (!audio) return;
-  try {
-    if (typeof navigator !== 'undefined' && navigator.audioSession) {
-      navigator.audioSession.type = 'playback';
-    }
-  } catch {
-    // Audio Session API is experimental/optional.
-  }
   try {
     if (audio.paused) {
       const started = audio.play();
