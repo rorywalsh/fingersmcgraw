@@ -54,8 +54,6 @@ const state = {
   fingeringEngine: 'lumikey', // 'lumikey' | 'builtin'
   showChords: true,
   playbackBpm: 120,
-  pausedPosition: null,
-  playbackTotalDuration: null,
   tuneCache: new Map(),
   savedTunes: loadSavedTunes(),
   searchSeq: 0,
@@ -636,7 +634,6 @@ function renderTuneHeader() {
   tuneHeader.replaceChildren(...headerChildren.filter(Boolean));
   tuneHeader.hidden = false;
   syncFingeringControls();
-  updateMediaSessionMetadata();
 }
 
 /* Chord symbols occupy the space above the melody staff, so fingerings move
@@ -664,195 +661,9 @@ function setPlayButtonState(playing) {
   button.setAttribute('aria-pressed', playing ? 'true' : 'false');
 }
 
-/* ------------------------------------------------------------------ */
-/* Lock-screen / OS media controls (Media Session API)                 */
-/* ------------------------------------------------------------------ */
-
-const mediaSession =
-  typeof navigator !== 'undefined' && 'mediaSession' in navigator
-    ? navigator.mediaSession
-    : null;
-let mediaPositionTimer = null;
-
-function wholeNoteSeconds() {
-  return 240 / state.playbackBpm;
-}
-
-function getPlaybackTotalDuration() {
-  if (Number.isFinite(state.playbackTotalDuration) && state.playbackTotalDuration > 0) {
-    return state.playbackTotalDuration;
-  }
-  const playback = getCurrentPlaybackEvents();
-  if (!playback) return 0;
-  state.playbackTotalDuration = playback.totalDuration;
-  return playback.totalDuration;
-}
-
-function getMediaDurationSeconds() {
-  return getPlaybackTotalDuration() * wholeNoteSeconds();
-}
-
-function updateMediaSessionMetadata() {
-  if (!mediaSession) return;
-  const tune = state.tune;
-  if (!tune) {
-    mediaSession.metadata = null;
-    try {
-      mediaSession.playbackState = 'none';
-    } catch {
-      // Ignore browsers that reject playbackState changes.
-    }
-    return;
-  }
-  if (typeof window.MediaMetadata !== 'function') return;
-  const type = tune.type
-    ? `${tune.type.charAt(0).toUpperCase()}${tune.type.slice(1)}`
-    : 'Traditional tune';
-  const artwork = [
-    { src: new URL('icons/icon-192.png', document.baseURI).href, sizes: '192x192', type: 'image/png' },
-    { src: new URL('icons/icon-512.png', document.baseURI).href, sizes: '512x512', type: 'image/png' },
-  ];
-  mediaSession.metadata = new window.MediaMetadata({
-    title: tune.name,
-    artist: type,
-    album: 'Fingers McGraw',
-    artwork,
-  });
-}
-
-function updateMediaSessionPlaybackState(playing) {
-  if (!mediaSession) return;
-  try {
-    mediaSession.playbackState = playing ? 'playing' : 'paused';
-  } catch {
-    // Ignore browsers that reject playbackState changes.
-  }
-}
-
-function pushMediaSessionPosition(playing) {
-  if (!mediaSession || typeof mediaSession.setPositionState !== 'function') return;
-  const duration = getMediaDurationSeconds();
-  if (!(duration > 0)) return;
-  const position = playing
-    ? getPlaybackPosition() * wholeNoteSeconds()
-    : (state.pausedPosition ?? 0) * wholeNoteSeconds();
-  try {
-    mediaSession.setPositionState({
-      duration,
-      playbackRate: 1,
-      position: Math.max(0, Math.min(duration, position)),
-    });
-  } catch {
-    // Ignore if the browser does not accept the position state.
-  }
-}
-
-function startMediaPositionUpdates() {
-  if (!mediaSession) return;
-  if (mediaPositionTimer) clearInterval(mediaPositionTimer);
-  pushMediaSessionPosition(true);
-  mediaPositionTimer = setInterval(() => {
-    if (!isPlaying()) return;
-    pushMediaSessionPosition(true);
-  }, 1000);
-}
-
-function stopMediaPositionUpdates() {
-  if (mediaPositionTimer) {
-    clearInterval(mediaPositionTimer);
-    mediaPositionTimer = null;
-  }
-}
-
-function installMediaSessionActions() {
-  if (!mediaSession || typeof mediaSession.setActionHandler !== 'function') return;
-  const register = (action, handler) => {
-    try {
-      mediaSession.setActionHandler(action, handler);
-    } catch {
-      // Browser doesn't support this action; ignore.
-    }
-  };
-  register('play', () => {
-    resumePlayback().catch((error) => console.warn('Media play failed:', error));
-  });
-  register('pause', () => {
-    pausePlayback();
-  });
-  register('stop', () => {
-    state.pausedPosition = null;
-    stopPlaybackAndReset();
-  });
-  register('seekto', (details) => {
-    if (!details || !Number.isFinite(details.seekTime)) return;
-    seekPlaybackTo(details.seekTime).catch((error) =>
-      console.warn('Media seek failed:', error),
-    );
-  });
-  register('seekbackward', (details) => {
-    const offset = Number.isFinite(details?.seekOffset) ? details.seekOffset : 10;
-    seekPlaybackBy(-offset).catch((error) => console.warn('Media seek failed:', error));
-  });
-  register('seekforward', (details) => {
-    const offset = Number.isFinite(details?.seekOffset) ? details.seekOffset : 10;
-    seekPlaybackBy(offset).catch((error) => console.warn('Media seek failed:', error));
-  });
-}
-
-function pausePlayback() {
-  if (!isPlaying()) return;
-  const position = getPlaybackPosition();
-  stopPlayback();
-  state.pausedPosition = position;
-  setPlayButtonState(false);
-  stopMediaPositionUpdates();
-  updateMediaSessionPlaybackState(false);
-  pushMediaSessionPosition(false);
-}
-
-async function resumePlayback() {
-  if (isPlaying()) return;
-  const playback = getCurrentPlaybackEvents();
-  if (!playback) return;
-  const startPosition = state.pausedPosition ?? 0;
-  state.pausedPosition = null;
-  await startPlayback(playback, startPosition);
-}
-
-async function seekPlaybackTo(seconds) {
-  const wholeSeconds = wholeNoteSeconds();
-  const totalDuration = getPlaybackTotalDuration();
-  if (!(totalDuration > 0) || !(wholeSeconds > 0)) return;
-  const wholeNotePosition = seconds / wholeSeconds;
-  const wrapped = ((wholeNotePosition % totalDuration) + totalDuration) % totalDuration;
-  const playback = getCurrentPlaybackEvents();
-  if (!playback) return;
-  if (isPlaying()) {
-    state.pausedPosition = null;
-    await startPlayback(playback, wrapped);
-  } else {
-    state.pausedPosition = wrapped;
-    updateMediaSessionPlaybackState(false);
-    pushMediaSessionPosition(false);
-  }
-}
-
-async function seekPlaybackBy(offsetSeconds) {
-  const wholeSeconds = wholeNoteSeconds();
-  const currentPosition = isPlaying()
-    ? getPlaybackPosition() * wholeSeconds
-    : (state.pausedPosition ?? 0) * wholeSeconds;
-  await seekPlaybackTo(currentPosition + offsetSeconds);
-}
-
 function stopPlaybackAndReset() {
   stopPlayback();
-  state.pausedPosition = null;
-  state.playbackTotalDuration = null;
-  stopMediaPositionUpdates();
   setPlayButtonState(false);
-  updateMediaSessionPlaybackState(false);
-  pushMediaSessionPosition(false);
 }
 
 function getCurrentPlaybackEvents() {
@@ -882,8 +693,6 @@ function getCurrentPlaybackEvents() {
 
 async function startPlayback(playback, startPosition = 0) {
   if (!playback || !Array.isArray(playback.events) || playback.events.length === 0) return;
-  state.playbackTotalDuration = playback.totalDuration;
-  state.pausedPosition = null;
   try {
     setPlayButtonState(true);
     await playEvents(playback.events, {
@@ -892,19 +701,9 @@ async function startPlayback(playback, startPosition = 0) {
       loopDuration: playback.totalDuration,
       startPosition,
     });
-    if (isPlaying()) {
-      updateMediaSessionMetadata();
-      updateMediaSessionPlaybackState(true);
-      startMediaPositionUpdates();
-    } else {
-      stopMediaPositionUpdates();
-      updateMediaSessionPlaybackState(false);
-    }
   } catch (error) {
     console.warn('Playback failed:', error);
     setPlayButtonState(false);
-    stopMediaPositionUpdates();
-    updateMediaSessionPlaybackState(false);
     setStatus('Playback is not available in this browser.', 'error');
   }
 }
@@ -914,11 +713,7 @@ async function togglePlayback() {
     stopPlaybackAndReset();
     return;
   }
-  const playback = getCurrentPlaybackEvents();
-  if (!playback) return;
-  const startPosition = state.pausedPosition ?? 0;
-  state.pausedPosition = null;
-  await startPlayback(playback, startPosition);
+  await startPlayback(getCurrentPlaybackEvents());
 }
 
 /** Restart from the current musical position at the newly selected tempo. */
@@ -926,7 +721,6 @@ async function restartPlaybackAtCurrentPosition() {
   const position = getPlaybackPosition();
   const playback = getCurrentPlaybackEvents();
   if (!playback) return;
-  state.pausedPosition = null;
   await startPlayback(playback, position);
 }
 
@@ -1292,7 +1086,6 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('beforeunload', () => stopPlayback());
 
 function init() {
-  installMediaSessionActions();
   showWelcome();
   renderSavedPanel();
   setMobileView('search');
