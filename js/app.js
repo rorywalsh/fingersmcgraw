@@ -17,6 +17,11 @@ import {
   stopPlayback,
 } from './playback.js';
 import { detectChords, getKeyInfo } from './chords.js';
+import {
+  groupSavedTunesByType,
+  normalizeTuneType,
+  shuffleEntries,
+} from './playlist.js';
 
 const API_BASE = 'https://thesession.org';
 const SAVED_TUNES_KEY = 'fingers-mcgraw:saved-tunes';
@@ -54,6 +59,7 @@ const state = {
   fingeringEngine: 'lumikey', // 'lumikey' | 'builtin'
   showChords: true,
   playbackBpm: 120,
+  savedPlaylist: null,
   tuneCache: new Map(),
   savedTunes: loadSavedTunes(),
   searchSeq: 0,
@@ -271,41 +277,78 @@ function renderSavedPanel() {
     return;
   }
   const count = state.savedTunes.length;
-  const list = h(
-    'ul',
-    { class: 'saved-list' },
-    state.savedTunes.map((entry) =>
-      h(
-        'li',
-        { class: 'saved-row' },
-        h(
-          'button',
-          {
-            class: 'result-item saved-open',
-            type: 'button',
-            dataset: { id: String(entry.id) },
-            onClick: () => openTune(entry.id, { settingIndex: entry.settingIndex }),
+  const activeType = state.savedPlaylist?.type ?? null;
+  const groups = groupSavedTunesByType(state.savedTunes);
+  const container = h(
+    'div',
+    { class: 'saved-groups' },
+    groups.map((group) => {
+      const isActive = activeType === group.type;
+      const heading = h(
+        'div',
+        { class: 'results-heading saved-group-heading' },
+        h('h3', { class: 'saved-group-title', text: group.label }),
+        h('span', {
+          class: 'results-count',
+          text: `${group.entries.length} ${group.entries.length === 1 ? 'tune' : 'tunes'}`,
+        }),
+        h('button', {
+          class: 'btn btn-primary saved-group-play',
+          type: 'button',
+          text: isActive ? '■ Stop' : '▶ Play',
+          title: isActive ? `Stop ${group.label}` : `Play ${group.label} (each tune 3 times, no repeats)`,
+          'aria-label': isActive
+            ? `Stop ${group.label} group playback`
+            : `Play all ${group.label}`,
+          onClick: () => {
+            if (isActive) {
+              stopPlaybackAndReset();
+            } else {
+              startSavedGroupPlayback(group.type).catch((error) =>
+                console.warn('Group playback failed:', error),
+              );
+            }
           },
-          h('span', { class: 'result-name', text: entry.name }),
-          entry.alias ? h('span', { class: 'result-alias', text: `also known as ${entry.alias}` }) : null,
-          h('span', { class: 'result-meta' },
-            h('span', { class: 'badge badge-green', text: entry.type || 'tune' }),
+        }),
+      );
+      const list = h(
+        'ul',
+        { class: 'saved-list' },
+        group.entries.map((entry) =>
+          h(
+            'li',
+            { class: 'saved-row' },
+            h(
+              'button',
+              {
+                class: 'result-item saved-open',
+                type: 'button',
+                dataset: { id: String(entry.id) },
+                onClick: () => openTune(entry.id, { settingIndex: entry.settingIndex }),
+              },
+              h('span', { class: 'result-name', text: entry.name }),
+              entry.alias ? h('span', { class: 'result-alias', text: `also known as ${entry.alias}` }) : null,
+              h('span', { class: 'result-meta' },
+                h('span', { class: 'badge badge-green', text: entry.type || 'tune' }),
+              ),
+            ),
+            h('button', {
+              class: 'saved-remove',
+              type: 'button',
+              text: '×',
+              title: 'Remove from saved tunes',
+              'aria-label': `Remove ${entry.name} from saved tunes`,
+              onClick: () => removeSavedTune(entry.id),
+            }),
           ),
         ),
-        h('button', {
-          class: 'saved-remove',
-          type: 'button',
-          text: '×',
-          title: 'Remove from saved tunes',
-          'aria-label': `Remove ${entry.name} from saved tunes`,
-          onClick: () => removeSavedTune(entry.id),
-        }),
-      ),
-    ),
+      );
+      return h('section', { class: `saved-group${isActive ? ' is-playing' : ''}` }, heading, list);
+    }),
   );
   savedPanel.replaceChildren(
     resultsHeading('Saved tunes', `${count} ${count === 1 ? 'tune' : 'tunes'}`),
-    list,
+    container,
   );
   savedPanel.hidden = false;
 }
@@ -409,6 +452,19 @@ async function fetchTune(id) {
   }
 }
 
+function selectTuneForDisplay(tune, settingIndex) {
+  const settings = Array.isArray(tune.settings) ? tune.settings : [];
+  const requested = Number.isInteger(settingIndex) ? settingIndex : 0;
+  state.tune = tune;
+  state.settingIndex = Math.min(Math.max(0, requested), Math.max(0, settings.length - 1));
+
+  setStatus('', null);
+  setMobileView('sheet');
+  renderTuneHeader();
+  renderSheet();
+  updateHash();
+}
+
 async function openTune(id, options = {}) {
   const numericId = Number(id);
   const seq = ++state.tuneSeq;
@@ -424,17 +480,8 @@ async function openTune(id, options = {}) {
   try {
     const tune = await fetchTune(numericId);
     if (seq !== state.tuneSeq) return;
-
-    const settings = Array.isArray(tune.settings) ? tune.settings : [];
-    const requested = Number.isInteger(options.settingIndex) ? options.settingIndex : 0;
-    state.tune = tune;
-    state.settingIndex = Math.min(Math.max(0, requested), Math.max(0, settings.length - 1));
-
-    setStatus('', null);
-    setMobileView('sheet');
-    renderTuneHeader();
-    renderSheet();
-    updateHash();
+    state.tuneCache.set(numericId, tune);
+    selectTuneForDisplay(tune, options.settingIndex);
   } catch (error) {
     if (seq !== state.tuneSeq) return;
     showSheetError(
@@ -661,9 +708,15 @@ function setPlayButtonState(playing) {
   button.setAttribute('aria-pressed', playing ? 'true' : 'false');
 }
 
+let savedPlaylistSeq = 0;
+
 function stopPlaybackAndReset() {
+  savedPlaylistSeq += 1;
+  const hadSavedPlaylist = state.savedPlaylist !== null;
+  state.savedPlaylist = null;
   stopPlayback();
   setPlayButtonState(false);
+  if (hadSavedPlaylist) renderSavedPanel();
 }
 
 function getCurrentPlaybackEvents() {
@@ -691,25 +744,33 @@ function getCurrentPlaybackEvents() {
   }
 }
 
-async function startPlayback(playback, startPosition = 0) {
-  if (!playback || !Array.isArray(playback.events) || playback.events.length === 0) return;
+async function startPlayback(playback, startPosition = 0, options = {}) {
+  if (!playback || !Array.isArray(playback.events) || playback.events.length === 0) {
+    return false;
+  }
+  const { repeatCount = Infinity, onEnded = null } = options;
   try {
     setPlayButtonState(true);
-    await playEvents(playback.events, {
+    const playOptions = {
       bpm: state.playbackBpm,
       loop: true,
       loopDuration: playback.totalDuration,
       startPosition,
-    });
+    };
+    if (Number.isFinite(repeatCount)) playOptions.repeatCount = repeatCount;
+    if (typeof onEnded === 'function') playOptions.onEnded = onEnded;
+    await playEvents(playback.events, playOptions);
+    return isPlaying();
   } catch (error) {
     console.warn('Playback failed:', error);
     setPlayButtonState(false);
     setStatus('Playback is not available in this browser.', 'error');
+    return false;
   }
 }
 
 async function togglePlayback() {
-  if (isPlaying()) {
+  if (isPlaying() || state.savedPlaylist) {
     stopPlaybackAndReset();
     return;
   }
@@ -721,7 +782,94 @@ async function restartPlaybackAtCurrentPosition() {
   const position = getPlaybackPosition();
   const playback = getCurrentPlaybackEvents();
   if (!playback) return;
+  const playlist = state.savedPlaylist;
+  if (playlist) {
+    await startPlayback(playback, position, {
+      repeatCount: 3,
+      onEnded: () => handleSavedPlaylistTrackEnded(playlist.token),
+    });
+    return;
+  }
   await startPlayback(playback, position);
+}
+
+/* ------------------------------------------------------------------ */
+/* Saved-tune group playback (each tune 3 times, shuffled, no repeats) */
+/* ------------------------------------------------------------------ */
+
+async function startSavedGroupPlayback(type) {
+  const entries = state.savedTunes.filter(
+    (entry) => normalizeTuneType(entry.type) === type,
+  );
+  if (entries.length === 0) return;
+  savedPlaylistSeq += 1;
+  const token = savedPlaylistSeq;
+  stopPlayback();
+  setPlayButtonState(false);
+  state.savedPlaylist = {
+    token,
+    type,
+    entries: shuffleEntries(entries),
+    index: 0,
+  };
+  renderSavedPanel();
+  await playSavedPlaylistTrack(token);
+}
+
+async function playSavedPlaylistTrack(token) {
+  const playlist = state.savedPlaylist;
+  if (!playlist || playlist.token !== token) return;
+  if (playlist.index >= playlist.entries.length) {
+    state.savedPlaylist = null;
+    setPlayButtonState(false);
+    renderSavedPanel();
+    return;
+  }
+
+  const entry = playlist.entries[playlist.index];
+  const numericId = Number(entry.id);
+  try {
+    const tune =
+      state.tuneCache.get(numericId) || entry.tune || (await fetchTune(numericId));
+    if (!state.savedPlaylist || state.savedPlaylist.token !== token) return;
+    state.tuneCache.set(numericId, tune);
+    state.selectedId = numericId;
+    renderResultsSelection();
+    selectTuneForDisplay(tune, entry.settingIndex);
+
+    const playback = getCurrentPlaybackEvents();
+    if (!playback || !Array.isArray(playback.events) || playback.events.length === 0) {
+      throw new Error('This tune has no playable notes.');
+    }
+    const started = await startPlayback(playback, 0, {
+      repeatCount: 3,
+      onEnded: () => handleSavedPlaylistTrackEnded(token),
+    });
+    if (!started && state.savedPlaylist?.token === token) {
+      playlist.index += 1;
+      await playSavedPlaylistTrack(token);
+    }
+  } catch (error) {
+    console.warn('Could not play saved tune in group:', error);
+    if (!state.savedPlaylist || state.savedPlaylist.token !== token) return;
+    playlist.index += 1;
+    await playSavedPlaylistTrack(token);
+  }
+}
+
+function handleSavedPlaylistTrackEnded(token) {
+  const playlist = state.savedPlaylist;
+  if (!playlist || playlist.token !== token) return;
+  setPlayButtonState(false);
+  playlist.index += 1;
+  if (playlist.index >= playlist.entries.length) {
+    state.savedPlaylist = null;
+    renderSavedPanel();
+    return;
+  }
+  playSavedPlaylistTrack(token).catch((error) =>
+    console.warn('Saved-tune group playback failed:', error),
+  );
 }
 
 /* ------------------------------------------------------------------ */

@@ -333,12 +333,55 @@ button:focus-visible {
   overflow: hidden;
 }
 
+.saved-groups {
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+}
+
+.saved-group + .saved-group {
+  border-top: 1px solid var(--line);
+}
+
+.saved-group.is-playing .saved-group-heading {
+  background: var(--accent-soft);
+}
+
+.saved-group-heading {
+  padding: 9px 12px;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.saved-group-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.saved-group-heading .results-count {
+  margin-right: auto;
+}
+
+.saved-group-play {
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
 .saved-list {
   list-style: none;
   margin: 0;
   padding: 6px;
   max-height: 240px;
   overflow-y: auto;
+}
+
+.saved-groups .saved-list {
+  max-height: none;
+  overflow: visible;
 }
 
 .saved-row {
@@ -372,7 +415,8 @@ button:focus-visible {
 }
 
 @media (max-width: 760px) {
-  .saved-list {
+  .saved-list,
+  .saved-groups {
     max-height: none;
   }
 }

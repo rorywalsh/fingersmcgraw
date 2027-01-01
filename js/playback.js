@@ -350,11 +350,13 @@ export function getPlaybackPosition() {
  *   loop?: boolean,
  *   loopDuration?: number,
  *   startPosition?: number,
+ *   repeatCount?: number,
  * }} [options]
  *   When `loop` is true, playback repeats indefinitely (until
  *   stopPlayback()) every `loopDuration` whole-note units, starting from
  *   `startPosition` on the first pass. If `loopDuration` is omitted the end of
- *   the last event is used.
+ *   the last event is used.  A finite `repeatCount` limits looping to that many
+ *   passes through the tune and then stops and calls `onEnded`.
  */
 export async function playEvents(events, options = {}) {
   const {
@@ -363,6 +365,7 @@ export async function playEvents(events, options = {}) {
     loop = false,
     loopDuration = null,
     startPosition = 0,
+    repeatCount = Infinity,
   } = options;
   stopPlayback();
   if (!Array.isArray(events) || events.length === 0) return;
@@ -447,6 +450,10 @@ export async function playEvents(events, options = {}) {
   const cycleDuration =
     Number.isFinite(loopDuration) && loopDuration > 0 ? loopDuration : eventSpan;
   if (loop && !(cycleDuration > 0)) return;
+  const totalCycles = Number.isFinite(repeatCount)
+    ? Math.max(0, Math.floor(repeatCount))
+    : Infinity;
+  if (loop && totalCycles <= 0) return;
 
   const rawOffset = Number.isFinite(startPosition) ? startPosition : 0;
   const offset = loop
@@ -546,14 +553,25 @@ export async function playEvents(events, options = {}) {
     let cycleEvents = firstCycleEvents;
     let eventIndex = 0;
     let cycleStart = startAt;
-    let nextCycleStart =
+    let cycleEndAt =
       startAt + Math.max(0, cycleDuration - offset) * secondsPerWhole;
+    let nextCycleStart = cycleEndAt;
+    let nextCycleEndAt = nextCycleStart + cycleSeconds;
+    let handledCycles = 0;
+    let finishAt = null;
+
+    const completePlayback = () => {
+      if (playback.stopped) return;
+      playback.stop();
+      if (activePlayback === playback) activePlayback = null;
+      if (typeof onEnded === 'function') onEnded();
+    };
 
     const scheduleAhead = () => {
       if (playback.stopped) return;
       const horizon = ctx.currentTime + scheduleAheadSeconds;
 
-      while (cycleStart <= horizon) {
+      while (cycleStart <= horizon && handledCycles < totalCycles) {
         while (
           eventIndex < cycleEvents.length &&
           cycleStart + cycleEvents[eventIndex].at <= horizon
@@ -563,9 +581,16 @@ export async function playEvents(events, options = {}) {
           eventIndex += 1;
         }
         if (eventIndex < cycleEvents.length) break;
-        // This pass is fully scheduled; move on to the next repeat.
+        // This pass is fully scheduled; stop or move on to the next repeat.
+        handledCycles += 1;
+        if (handledCycles >= totalCycles) {
+          finishAt = cycleEndAt;
+          break;
+        }
         cycleStart = nextCycleStart;
-        nextCycleStart += cycleSeconds;
+        cycleEndAt = nextCycleEndAt;
+        nextCycleStart = nextCycleEndAt;
+        nextCycleEndAt += cycleSeconds;
         cycleEvents = fullCycleEvents;
         eventIndex = 0;
       }
@@ -577,6 +602,11 @@ export async function playEvents(events, options = {}) {
           releaseNode(nodes[i]);
           nodes.splice(i, 1);
         }
+      }
+      if (finishAt !== null) {
+        const remainingMs = Math.max(0, (finishAt - ctx.currentTime) * 1000) + 60;
+        playback.timer = setTimeout(completePlayback, remainingMs);
+        return;
       }
       playback.timer = setTimeout(scheduleAhead, tickMs);
     };
