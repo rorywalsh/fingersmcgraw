@@ -5,8 +5,8 @@
  * pitch.  Each note is excited by a short windowed noise burst shaped like a
  * soft finger pluck, then fed through a fractional-delay loop with a mellow
  * one-pole lowpass whose gain is tuned so low strings ring longer than high
- * ones.  Notes are panned slightly by register and sent through a generated
- * convolution reverb.  No samples, no dependencies.
+ * ones.  Notes are panned slightly by register and sent through a couple of
+ * cheap filtered echo taps.  No samples, no dependencies.
  */
 
 /* ------------------------------------------------------------------ */
@@ -247,27 +247,6 @@ function getHarpBuffer(ctx, midi) {
   return buffer;
 }
 
-/** Build a small, warm room impulse response for a touch of ambience. */
-function createReverbImpulse(ctx) {
-  const sr = ctx.sampleRate;
-  const seconds = 1.6;
-  const length = Math.floor(sr * seconds);
-  const impulse = ctx.createBuffer(2, length, sr);
-  for (let channel = 0; channel < 2; channel += 1) {
-    const data = impulse.getChannelData(channel);
-    const rand = makeRandom(1337 + channel * 101);
-    let lp = 0;
-    const smooth = 0.22;
-    for (let i = 0; i < length; i += 1) {
-      const t = i / length;
-      const noise = rand() * 2 - 1;
-      lp += smooth * (noise - lp);
-      data[i] = lp * (1 - t) ** 2.6;
-    }
-  }
-  return impulse;
-}
-
 /**
  * Take the part of a melody that has not finished yet at `position` (whole-note
  * units) and shift it so it starts at 0.  A note that is currently sounding is
@@ -372,15 +351,41 @@ export async function playEvents(events, options = {}) {
   filter.Q.value = 0.3;
   master.connect(filter);
 
-  // Dry signal plus a quiet, generated convolution reverb for hall warmth.
+  // Dry signal plus a lightweight two-tap echo ambience.  A convolution
+  // reverb sounds lovely but is CPU-heavy on phones, where it caused dropouts
+  // at faster tempos; short filtered feedback delays give a similar warmth
+  // for a fraction of the cost.
   filter.connect(ctx.destination);
-  const convolver = ctx.createConvolver();
-  convolver.buffer = createReverbImpulse(ctx);
-  const wet = ctx.createGain();
-  wet.gain.value = 0.16;
-  filter.connect(convolver);
-  convolver.connect(wet);
-  wet.connect(ctx.destination);
+  const ambienceNodes = [];
+  const makeEchoTap = (delaySeconds, panValue, level) => {
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = delaySeconds;
+    const damp = ctx.createBiquadFilter();
+    damp.type = 'lowpass';
+    damp.frequency.value = 1900;
+    damp.Q.value = 0.2;
+    const feedback = ctx.createGain();
+    feedback.gain.value = 0.3;
+    const wet = ctx.createGain();
+    wet.gain.value = level;
+    filter.connect(delay);
+    delay.connect(damp);
+    damp.connect(feedback);
+    feedback.connect(delay);
+    damp.connect(wet);
+    let tail = wet;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = panValue;
+      wet.connect(panner);
+      tail = panner;
+      ambienceNodes.push(panner);
+    }
+    tail.connect(ctx.destination);
+    ambienceNodes.push(delay, damp, feedback, wet);
+  };
+  makeEchoTap(0.085, -0.35, 0.12);
+  makeEchoTap(0.125, 0.35, 0.1);
 
   const secondsPerWhole = 240 / bpm; // whole note = 4 beats
   const startAt = ctx.currentTime + 0.06;
@@ -416,52 +421,54 @@ export async function playEvents(events, options = {}) {
     ? ((rawOffset % cycleDuration) + cycleDuration) % cycleDuration
     : 0;
 
+  function scheduleNote(event, when) {
+    if (!Number.isFinite(event.midi)) return;
+
+    // Each pluck plays a cached, naturally decaying string buffer.  The
+    // buffer's ring time already encodes pitch, so no extra decay envelope
+    // is needed — notes overlap like real harp strings.
+    const source = ctx.createBufferSource();
+    source.buffer = getHarpBuffer(ctx, event.midi);
+
+    const gain = ctx.createGain();
+    // Gentle velocity shading: high notes slightly softer, plus a tiny
+    // amount of variation so repeated notes do not sound mechanical.
+    const sway = 0.92 + 0.08 * hash01(event.midi * 31 + Math.round(event.start * 1000));
+    const register = event.midi > 79 ? 0.85 : event.midi < 55 ? 0.95 : 1;
+    gain.gain.value = 0.24 * register * sway;
+
+    source.connect(gain);
+    let output = gain;
+    let panner = null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.32, Math.min(0.32, (event.midi - 64) / 60));
+      gain.connect(panner);
+      output = panner;
+    }
+    output.connect(master);
+
+    const entry = { source, gain, panner, stopTime: 0, released: false };
+    source.onended = () => releaseNode(entry);
+    source.start(when);
+    const stopTime = when + source.buffer.duration + 0.02;
+    entry.stopTime = stopTime;
+    source.stop(stopTime);
+    nodes.push(entry);
+
+    if (stopTime > endAt) endAt = stopTime;
+  }
+
   function scheduleEvents(list, cycleStart) {
     for (const event of list) {
-      if (!Number.isFinite(event.midi)) continue;
-      const when = cycleStart + event.start * secondsPerWhole;
-
-      // Each pluck plays a cached, naturally decaying string buffer.  The
-      // buffer's ring time already encodes pitch, so no extra decay envelope
-      // is needed — notes overlap like real harp strings.
-      const source = ctx.createBufferSource();
-      source.buffer = getHarpBuffer(ctx, event.midi);
-
-      const gain = ctx.createGain();
-      // Gentle velocity shading: high notes slightly softer, plus a tiny
-      // amount of variation so repeated notes do not sound mechanical.
-      const sway = 0.92 + 0.08 * hash01(event.midi * 31 + Math.round(event.start * 1000));
-      const register = event.midi > 79 ? 0.85 : event.midi < 55 ? 0.95 : 1;
-      const peak = 0.24 * register * sway;
-      gain.gain.value = peak;
-
-      source.connect(gain);
-      let output = gain;
-      let panner = null;
-      if (typeof ctx.createStereoPanner === 'function') {
-        panner = ctx.createStereoPanner();
-        panner.pan.value = Math.max(-0.32, Math.min(0.32, (event.midi - 64) / 60));
-        gain.connect(panner);
-        output = panner;
-      }
-      output.connect(master);
-
-      const entry = { source, gain, panner, stopTime: 0, released: false };
-      source.onended = () => releaseNode(entry);
-      source.start(when);
-      const stopTime = when + source.buffer.duration + 0.02;
-      entry.stopTime = stopTime;
-      source.stop(stopTime);
-      nodes.push(entry);
-
-      if (stopTime > endAt) endAt = stopTime;
+      scheduleNote(event, cycleStart + event.start * secondsPerWhole);
     }
   }
 
   // First pass starts at `offset` into the tune (used when changing tempo
   // mid-playback); subsequent passes start from the beginning.
   const firstEvents = offset > 0 ? remainingEvents(events, offset) : events;
-  scheduleEvents(firstEvents, startAt);
+  if (!loop) scheduleEvents(firstEvents, startAt);
 
   const playback = {
     stopped: false,
@@ -496,8 +503,7 @@ export async function playEvents(events, options = {}) {
         try {
           master.disconnect();
           filter.disconnect();
-          convolver.disconnect();
-          wet.disconnect();
+          for (const audioNode of ambienceNodes) audioNode.disconnect();
         } catch {
           // Ignore.
         }
@@ -508,20 +514,47 @@ export async function playEvents(events, options = {}) {
   activePlayback = playback;
 
   if (loop) {
-    // Keep a short rolling window of the repeat scheduled ahead so loops are
-    // seamless even if timers are delayed a little.
-    const scheduleAheadSeconds = 3;
+    // Roll a lookahead window forward in small ticks, scheduling only notes
+    // that fall inside it.  This avoids creating a whole tune's worth of audio
+    // nodes in one burst (which caused main-thread hitches on phones) while a
+    // generous horizon keeps loops seamless if timers are throttled.
+    const scheduleAheadSeconds = 2.5;
+    const tickMs = 200;
     const cycleSeconds = cycleDuration * secondsPerWhole;
+    const toCycleEvents = (list) =>
+      list
+        .filter((event) => Number.isFinite(event.midi))
+        .map((event) => ({ midi: event.midi, start: event.start, at: event.start * secondsPerWhole }));
+    const firstCycleEvents = toCycleEvents(firstEvents);
+    const fullCycleEvents = toCycleEvents(events);
+
+    let cycleEvents = firstCycleEvents;
+    let eventIndex = 0;
+    let cycleStart = startAt;
     let nextCycleStart =
       startAt + Math.max(0, cycleDuration - offset) * secondsPerWhole;
 
     const scheduleAhead = () => {
       if (playback.stopped) return;
       const horizon = ctx.currentTime + scheduleAheadSeconds;
-      while (nextCycleStart <= horizon) {
-        scheduleEvents(events, nextCycleStart);
+
+      while (cycleStart <= horizon) {
+        while (
+          eventIndex < cycleEvents.length &&
+          cycleStart + cycleEvents[eventIndex].at <= horizon
+        ) {
+          const event = cycleEvents[eventIndex];
+          scheduleNote(event, cycleStart + event.at);
+          eventIndex += 1;
+        }
+        if (eventIndex < cycleEvents.length) break;
+        // This pass is fully scheduled; move on to the next repeat.
+        cycleStart = nextCycleStart;
         nextCycleStart += cycleSeconds;
+        cycleEvents = fullCycleEvents;
+        eventIndex = 0;
       }
+
       // Drop and disconnect finished notes so scheduled voices do not pile up
       // in the audio graph during long playback.
       for (let i = nodes.length - 1; i >= 0; i -= 1) {
@@ -530,8 +563,7 @@ export async function playEvents(events, options = {}) {
           nodes.splice(i, 1);
         }
       }
-      const delaySeconds = nextCycleStart - ctx.currentTime - scheduleAheadSeconds;
-      playback.timer = setTimeout(scheduleAhead, Math.max(10, delaySeconds * 1000));
+      playback.timer = setTimeout(scheduleAhead, tickMs);
     };
     scheduleAhead();
     return;
