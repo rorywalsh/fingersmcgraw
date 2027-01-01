@@ -1,10 +1,12 @@
 /**
- * Simple melody playback: repeat expansion + a small Web Audio harp-like synth.
+ * Simple melody playback: repeat expansion + a small Web Audio harp synth.
  *
- * Synth: one PeriodicWave oscillator per note (a few decaying harmonics),
- * a ~6 ms linear attack and an exponential decay.  Notes overlap naturally like
- * plucked strings; a gentle lowpass keeps the tone mellow.  No samples, no
- * dependencies.
+ * Synth: Karplus-Strong plucked strings rendered to cached AudioBuffers per
+ * pitch.  Each note is excited by a short windowed noise burst shaped like a
+ * soft finger pluck, then fed through a fractional-delay loop with a mellow
+ * one-pole lowpass whose gain is tuned so low strings ring longer than high
+ * ones.  Notes are panned slightly by register and sent through a generated
+ * convolution reverb.  No samples, no dependencies.
  */
 
 /* ------------------------------------------------------------------ */
@@ -98,12 +100,173 @@ export function buildPlaybackEvents(rawBars) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Web Audio harp-like synth                                           */
+/* Web Audio harp synth                                                */
 /* ------------------------------------------------------------------ */
 
 let activePlayback = null;
 let playRequestSeq = 0;
 let sharedContext = null;
+const harpBufferCache = new Map();
+const MAX_CACHED_BUFFERS = 96;
+
+/** Small deterministic PRNG so every pluck of a pitch sounds the same. */
+function makeRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hash01(seed) {
+  let x = Math.imul(seed | 0, 2654435761);
+  x ^= x >>> 15;
+  x = Math.imul(x, 2246822519);
+  x ^= x >>> 13;
+  return (x >>> 0) / 4294967296;
+}
+
+/** How long (seconds) a harp string of this pitch rings to -60 dB. */
+function stringRingTime(freq) {
+  const t60 = 2.4 * (261.63 / freq) ** 0.45;
+  return Math.min(3.2, Math.max(0.70, t60));
+}
+
+/**
+ * Render one harp note with Karplus-Strong plucked-string synthesis.
+ * The returned buffer has no pitch shift applied — its playback rate is 1.
+ */
+function renderHarpNote(ctx, midi) {
+  const sr = ctx.sampleRate;
+  const freq = 440 * 2 ** ((midi - 69) / 12);
+  const t60 = stringRingTime(freq);
+  const length = Math.max(64, Math.ceil(Math.min(3.6, t60 * 1.02) * sr));
+
+  // The damping FIR (a gentle two-tap averaging filter) adds a small phase
+  // delay; account for it so every string is in tune, especially high notes.
+  const dampingMix = 0.5;
+  const omega = (2 * Math.PI * freq) / sr;
+  const filterPhaseDelay =
+    Math.atan2(
+      dampingMix * Math.sin(omega),
+      1 - dampingMix + dampingMix * Math.cos(omega),
+    ) / omega;
+
+  // Fractional loop delay so the string is in tune across the keyboard.
+  const period = Math.max(2.2, sr / freq - filterPhaseDelay);
+  const wholeDelay = Math.floor(period);
+  const fracDelay = period - wholeDelay;
+  const burstLength = wholeDelay + 2;
+
+  const rand = makeRandom(midi * 7919 + 17);
+  const noise = new Float32Array(burstLength);
+  for (let i = 0; i < burstLength; i += 1) noise[i] = rand() * 2 - 1;
+
+  // Finger pluck: warm filtered noise, comb-notched for pluck position, and
+  // windowed to a rounded pulse so the attack is soft rather than buzzy.
+  const cutoff = Math.min(7000, Math.max(1400, 1100 + freq * 2.2));
+  const lpAlpha = 1 - Math.exp((-2 * Math.PI * cutoff) / sr);
+  const comb = Math.max(1, Math.round(burstLength * 0.22));
+  let lp = 0;
+  let mean = 0;
+  for (let i = 0; i < burstLength; i += 1) {
+    const combined = noise[i] - 0.55 * noise[(i - comb + burstLength) % burstLength];
+    lp += lpAlpha * (combined - lp);
+    const window = Math.sin((Math.PI * (i + 0.5)) / burstLength);
+    lp *= window;
+    noise[i] = lp;
+    mean += lp;
+  }
+  mean /= burstLength;
+  let maxExc = 0;
+  for (let i = 0; i < burstLength; i += 1) {
+    noise[i] -= mean;
+    const abs = Math.abs(noise[i]);
+    if (abs > maxExc) maxExc = abs;
+  }
+  if (maxExc > 0) for (let i = 0; i < burstLength; i += 1) noise[i] /= maxExc;
+
+  // Loop gain gives the pitch-dependent decay, compensated for the small
+  // losses of the interpolator and damping filter at the fundamental.  The
+  // damping filter makes upper harmonics fade faster, like a real string.
+  const filterMag = Math.hypot(
+    1 - dampingMix + dampingMix * Math.cos(omega),
+    dampingMix * Math.sin(omega),
+  );
+  const interpMag = Math.hypot(
+    1 - fracDelay + fracDelay * Math.cos(omega),
+    fracDelay * Math.sin(omega),
+  );
+  const loopGain = Math.min(
+    0.9998,
+    Math.pow(0.001, 1 / (t60 * freq)) / (filterMag * interpMag),
+  );
+  const out = new Float32Array(length);
+  let peak = 0;
+  for (let n = 0; n < length; n += 1) {
+    let sample = n < burstLength ? noise[n] : 0;
+    if (n - wholeDelay - 2 >= 0) {
+      const i0 = n - wholeDelay;
+      const delayed = (1 - fracDelay) * out[i0] + fracDelay * out[i0 - 1];
+      const delayedPrev = (1 - fracDelay) * out[i0 - 1] + fracDelay * out[i0 - 2];
+      sample += loopGain * ((1 - dampingMix) * delayed + dampingMix * delayedPrev);
+    }
+    out[n] = sample;
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+  }
+  if (peak > 0) {
+    const scale = 0.92 / peak;
+    for (let n = 0; n < length; n += 1) out[n] *= scale;
+  }
+
+  // Short fade-out at the very end of the buffer to avoid an end click.
+  const fade = Math.min(length, Math.floor(sr * 0.06));
+  for (let i = 0; i < fade; i += 1) {
+    const n = length - 1 - i;
+    out[n] *= i / fade;
+  }
+
+  const buffer = ctx.createBuffer(1, length, sr);
+  buffer.copyToChannel(out, 0);
+  return buffer;
+}
+
+function getHarpBuffer(ctx, midi) {
+  const key = `${ctx.sampleRate}:${midi}`;
+  let buffer = harpBufferCache.get(key);
+  if (!buffer) {
+    buffer = renderHarpNote(ctx, midi);
+    if (harpBufferCache.size >= MAX_CACHED_BUFFERS) {
+      harpBufferCache.delete(harpBufferCache.keys().next().value);
+    }
+    harpBufferCache.set(key, buffer);
+  }
+  return buffer;
+}
+
+/** Build a small, warm room impulse response for a touch of ambience. */
+function createReverbImpulse(ctx) {
+  const sr = ctx.sampleRate;
+  const seconds = 1.6;
+  const length = Math.floor(sr * seconds);
+  const impulse = ctx.createBuffer(2, length, sr);
+  for (let channel = 0; channel < 2; channel += 1) {
+    const data = impulse.getChannelData(channel);
+    const rand = makeRandom(1337 + channel * 101);
+    let lp = 0;
+    const smooth = 0.22;
+    for (let i = 0; i < length; i += 1) {
+      const t = i / length;
+      const noise = rand() * 2 - 1;
+      lp += smooth * (noise - lp);
+      data[i] = lp * (1 - t) ** 2.6;
+    }
+  }
+  return impulse;
+}
 
 /**
  * Take the part of a melody that has not finished yet at `position` (whole-note
@@ -143,14 +306,6 @@ function getAudioContext() {
     sharedContext = new AudioContextClass();
   }
   return sharedContext;
-}
-
-function createHarpWave(ctx) {
-  // Sine partials: strong fundamental, quickly weakening upper harmonics.
-  const amplitudes = [1, 0.5, 0.25, 0.17, 0.075, 0.05, 0.0025, 0.0012];
-  const real = new Float32Array(amplitudes.length);
-  const imag = new Float32Array(amplitudes);
-  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
 export function isPlaying() {
@@ -210,18 +365,25 @@ export async function playEvents(events, options = {}) {
   if (requestId !== playRequestSeq) return;
 
   const master = ctx.createGain();
-  master.gain.value = 0.85;
+  master.gain.value = 0.78;
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.value = 4800;
-  filter.Q.value = 0.4;
+  filter.frequency.value = 5600;
+  filter.Q.value = 0.3;
   master.connect(filter);
-  filter.connect(ctx.destination);
 
-  const wave = createHarpWave(ctx);
+  // Dry signal plus a quiet, generated convolution reverb for hall warmth.
+  filter.connect(ctx.destination);
+  const convolver = ctx.createConvolver();
+  convolver.buffer = createReverbImpulse(ctx);
+  const wet = ctx.createGain();
+  wet.gain.value = 0.16;
+  filter.connect(convolver);
+  convolver.connect(wet);
+  wet.connect(ctx.destination);
+
   const secondsPerWhole = 240 / bpm; // whole note = 4 beats
   const startAt = ctx.currentTime + 0.06;
-  const attack = 0.006;
   const nodes = [];
   let endAt = startAt + 0.2;
 
@@ -243,33 +405,35 @@ export async function playEvents(events, options = {}) {
     for (const event of list) {
       if (!Number.isFinite(event.midi)) continue;
       const when = cycleStart + event.start * secondsPerWhole;
-      const durationSec = Math.max(0.04, event.duration * secondsPerWhole);
-      const frequency = 440 * 2 ** ((event.midi - 69) / 12);
 
-      // Harp strings ring after the pluck: decay scales with the written note
-      // length, with lower strings ringing a little longer than high ones.
-      let decay = 0.45 + durationSec * 1.8;
-      if (event.midi < 60) decay *= 1.15;
-      else if (event.midi > 76) decay *= 0.85;
-      decay = Math.min(2.6, Math.max(0.45, decay));
-
-      const oscillator = ctx.createOscillator();
-      oscillator.setPeriodicWave(wave);
-      oscillator.frequency.setValueAtTime(frequency, when);
+      // Each pluck plays a cached, naturally decaying string buffer.  The
+      // buffer's ring time already encodes pitch, so no extra decay envelope
+      // is needed — notes overlap like real harp strings.
+      const source = ctx.createBufferSource();
+      source.buffer = getHarpBuffer(ctx, event.midi);
 
       const gain = ctx.createGain();
-      // Gentle velocity shading: high notes slightly softer.
-      const peak = 0.2 * (event.midi > 79 ? 0.85 : 1);
-      gain.gain.setValueAtTime(0.0001, when);
-      gain.gain.linearRampToValueAtTime(peak, when + attack);
-      gain.gain.exponentialRampToValueAtTime(0.0001, when + attack + decay);
+      // Gentle velocity shading: high notes slightly softer, plus a tiny
+      // amount of variation so repeated notes do not sound mechanical.
+      const sway = 0.92 + 0.08 * hash01(event.midi * 31 + Math.round(event.start * 1000));
+      const register = event.midi > 79 ? 0.85 : event.midi < 55 ? 0.95 : 1;
+      const peak = 0.24 * register * sway;
+      gain.gain.value = peak;
 
-      oscillator.connect(gain);
-      gain.connect(master);
-      oscillator.start(when);
-      const stopTime = when + attack + decay + 0.03;
-      oscillator.stop(stopTime);
-      nodes.push({ oscillator, gain, stopTime });
+      source.connect(gain);
+      let output = gain;
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = Math.max(-0.32, Math.min(0.32, (event.midi - 64) / 60));
+        gain.connect(panner);
+        output = panner;
+      }
+      output.connect(master);
+
+      source.start(when);
+      const stopTime = when + source.buffer.duration + 0.02;
+      source.stop(stopTime);
+      nodes.push({ source, gain, stopTime });
 
       if (stopTime > endAt) endAt = stopTime;
     }
@@ -302,7 +466,7 @@ export async function playEvents(events, options = {}) {
       }
       for (const node of nodes) {
         try {
-          node.oscillator.stop(now + 0.06);
+          node.source.stop(now + 0.06);
         } catch {
           // Already stopped.
         }
@@ -311,6 +475,8 @@ export async function playEvents(events, options = {}) {
         try {
           master.disconnect();
           filter.disconnect();
+          convolver.disconnect();
+          wet.disconnect();
         } catch {
           // Ignore.
         }

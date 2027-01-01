@@ -276,10 +276,12 @@ PianoPlayer's fingering for The Kesh jig (setting 1, hand size M).
 The **Play / Stop** button in the tune header plays the melody with a small
 built-in Web Audio synthesizer (`js/playback.js`) — no samples or dependencies:
 
-- **Harp-like voice**: one periodic-wave oscillator per note with a strong
-  fundamental and a few quickly weakening harmonics, a ~6 ms linear attack and
-  an exponential decay. Decay scales with the written note length, with lower
-  notes ringing longer, and a gentle low-pass filter keeps the tone mellow.
+- **Harp voice**: Karplus-Strong plucked-string synthesis rendered to cached
+  buffers per pitch. Each note starts with a soft, filtered finger-pluck burst
+  and rings through a tuned fractional-delay loop with gentle damping so upper
+  harmonics fade faster than the fundamental. Lower strings ring longer, notes
+  are panned slightly by register, and a quiet generated convolution reverb
+  adds a little hall warmth.
 - Notes are scheduled from the parsed bar structure, so rests and tuplets keep
   their timing. Simple repeats (`|: … :|`, including basic first/second endings)
   are expanded and played twice; pickups are included.
@@ -352,7 +354,7 @@ js/app.js               search, tune loading, UI state, abcjs rendering
 js/abc.js               thesession key/meter → ABC, MIDI extraction, bars, annotations
 js/fingering.js         scale-aware dynamic-programming right-hand fingering (built-in)
 js/lumikey.js           browser wrapper for the Lumikey ONNX fingering model
-js/playback.js          repeat expansion + Web Audio harp-like synth
+js/playback.js          repeat expansion + Web Audio Karplus-Strong harp synth
 js/chords.js            basic chord detection
 vendor/abcjs-basic-min.js
 vendor/ort/             ONNX Runtime Web WASM build (MIT)
