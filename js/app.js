@@ -163,7 +163,7 @@ function showWelcome() {
     h(
       'div',
       { class: 'welcome' },
-      h('h2', { text: 'Find a tune' }),
+      h('h2', { text: 'Search for a tune' }),
       h('p', {
         text: "Search thesession.org's tune database, pick a tune, and get sheet music with suggested right-hand fingerings and basic chord symbols.",
       }),

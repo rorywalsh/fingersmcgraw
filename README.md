@@ -56,7 +56,7 @@ inside the installed app and reloads once the new version has activated.
 
 Dynamic mobile layout (≤ 860 px):
 
-- A sticky **Find / Sheet** tab bar replaces the desktop two-column layout;
+- A sticky **Tunes / Sheet** tab bar replaces the desktop two-column layout;
   opening a tune automatically switches to **Sheet**, and the header search
   box hides to leave room for the music.
 - The sheet music renders at a minimum of 600 px inside a horizontally
