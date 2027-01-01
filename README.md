@@ -295,7 +295,10 @@ built-in Web Audio synthesizer (`js/playback.js`) — no samples or dependencies
 - **Lock-screen / OS media controls** (Media Session API): where the browser
   supports it (notably Android Chrome and installed PWAs), the tune title and
   artwork appear with play/pause, stop and seek controls on the lock screen and
-  notification shade. Play after pause resumes from the same position.
+  notification shade. Play after pause resumes from the same position. A tiny
+  hidden looping `<audio>` element plays alongside the synth because Android
+  Chrome only treats an `HTMLMediaElement` as active media; no notification
+  permission is needed.
 
 ## Basic chords
 
