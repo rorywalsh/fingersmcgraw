@@ -8,7 +8,7 @@
  * - Navigations are network-first with a cached index.html fallback.
  */
 
-const VERSION = 'fingers-mcgraw-v20';
+const VERSION = 'fingers-mcgraw-v21';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 
@@ -35,7 +35,15 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(APP_SHELL))
+      // Reload shell assets from the network so a new service worker never
+      // precaches stale HTTP-cached copies of app.js / styles.css.
+      .then((cache) =>
+        cache.addAll(
+          APP_SHELL.map(
+            (url) => new Request(new URL(url, self.location.href).href, { cache: 'reload' }),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });

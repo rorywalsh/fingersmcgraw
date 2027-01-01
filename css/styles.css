@@ -831,8 +831,13 @@ button:focus-visible {
   text-decoration: none;
 }
 
+.footer-version,
 .footer-status {
   margin-left: 4px;
+}
+
+.footer-version {
+  white-space: nowrap;
 }
 
 /* ---------- Responsive ---------- */

@@ -47,6 +47,19 @@ test('index.html links the manifest, iOS meta tags and mobile controls', () => {
   assert.deepEqual(pngSize('icons/apple-touch-icon.png'), { width: 180, height: 180 });
 });
 
+test('footer displays an app version that matches the service worker version', () => {
+  const sw = read('sw.js');
+  const swVersion = sw.match(/const VERSION = 'fingers-mcgraw-(v\d+)'/)?.[1];
+  const app = read('js/app.js');
+  const appVersion = app.match(/const APP_VERSION = '(v\d+)'/)?.[1];
+  assert.ok(swVersion, 'service worker VERSION missing');
+  assert.ok(appVersion, 'app APP_VERSION missing');
+  assert.equal(appVersion, swVersion);
+  const html = read('index.html');
+  assert.match(html, /id="app-version"/);
+  assert.ok(html.includes(`Version ${swVersion}`));
+});
+
 test('service worker precaches the app shell and app registers it', () => {
   const sw = read('sw.js');
   assert.match(sw, /APP_SHELL/);

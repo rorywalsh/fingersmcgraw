@@ -24,6 +24,7 @@ import {
 } from './playlist.js';
 
 const API_BASE = 'https://thesession.org';
+const APP_VERSION = 'v21';
 const SAVED_TUNES_KEY = 'fingers-mcgraw:saved-tunes';
 const SUGGESTIONS = [
   "Cooley's",
@@ -47,6 +48,7 @@ const installButton = document.getElementById('install-button');
 const installHint = document.getElementById('install-hint');
 const installHintText = document.getElementById('install-hint-text');
 const installHintClose = document.getElementById('install-hint-close');
+const appVersionEl = document.getElementById('app-version');
 
 const state = {
   results: [],
@@ -1130,6 +1132,15 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('./sw.js')
+      .then((registration) => {
+        const checkForUpdate = () => {
+          registration.update().catch(() => {});
+        };
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkForUpdate();
+        });
+        window.addEventListener('focus', checkForUpdate);
+      })
       .catch((error) => console.warn('Service worker registration failed:', error));
   });
 }
@@ -1234,6 +1245,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('beforeunload', () => stopPlayback());
 
 function init() {
+  if (appVersionEl) appVersionEl.textContent = `Version ${APP_VERSION}`;
   showWelcome();
   renderSavedPanel();
   setMobileView('search');
