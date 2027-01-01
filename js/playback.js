@@ -158,7 +158,7 @@ function renderHarpNote(ctx, midi) {
 
   // Finger pluck: warm filtered noise, comb-notched for pluck position, and
   // windowed to a rounded pulse so the attack is soft rather than buzzy.
-  const cutoff = Math.min(7000, Math.max(1400, 1100 + freq * 2.2));
+  const cutoff = Math.min(4200, Math.max(1100, 900 + freq * 1.4));
   const lpAlpha = 1 - Math.exp((-2 * Math.PI * cutoff) / sr);
   const comb = Math.max(1, Math.round(burstLength * 0.22));
   let lp = 0;
@@ -382,8 +382,8 @@ export async function playEvents(events, options = {}) {
   master.gain.value = 0.78;
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.value = 5600;
-  filter.Q.value = 0.3;
+  filter.frequency.value = 3700;
+  filter.Q.value = 0.25;
   master.connect(filter);
 
   // Dry signal plus a lightweight two-tap echo ambience.  A convolution
@@ -397,7 +397,7 @@ export async function playEvents(events, options = {}) {
     delay.delayTime.value = delaySeconds;
     const damp = ctx.createBiquadFilter();
     damp.type = 'lowpass';
-    damp.frequency.value = 1900;
+    damp.frequency.value = 1500;
     damp.Q.value = 0.2;
     const feedback = ctx.createGain();
     feedback.gain.value = 0.3;
