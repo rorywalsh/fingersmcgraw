@@ -192,6 +192,37 @@ test('The Kesh: bar 12 is D and the last four bars are all G', () => {
   ]);
 });
 
+test('A dorian tunes prefer bVII (G) over the weak minor v (Em)', () => {
+  // The Star of Munster, setting 1 on thesession.org (A dorian).
+  const abc = makeAbc(
+    '|:ed|c2Ac B2GB|AGEF GEDG|EAAB cBcd|eaaf gfed|!cBAc BAGB|AGEF GEDG|EAAB cded|cABG A2:|!|:de|eaab ageg|agbg agef|gfga gfef|gfaf gfdf|!eaab ageg|agbg agef|g2ge a2ga|bgaf ge:|',
+    { key: 'Adorian' },
+  );
+  const tune = parse(abc);
+  const bars = extractBars(tune, abc);
+  const { byBar } = detectChords(bars, tune, { meter: '4/4' });
+  assert.deepEqual(soundingChords(bars, byBar), [
+    null,
+    'Am',
+    'G',
+    'Am',
+    'Am',
+    'G',
+    'G',
+    'Am',
+    'Am',
+    'G',
+    'Am',
+    'G',
+    'C',
+    'D',
+    'Em',
+    'Em',
+    'Em',
+    'Em',
+  ]);
+});
+
 test('a major-key tune gets a V -> I final cadence bonus', () => {
   // The third bar (A B A B) is ambiguous between G and D; without the cadence
   // bonus the smoother G wins, with the bonus the final two bars become D G.

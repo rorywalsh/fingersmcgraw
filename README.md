@@ -319,7 +319,9 @@ How the chords are chosen:
    In major keys a final `V→I` cadence across the last two bars gets an extra
    bonus (when the tune ends on the tonic) — e.g. `D→G` in G major. Short pickup
    bars are left unharmonized, and a cadence bar ending on the tonic resolves to
-   the tonic chord.
+   the tonic chord. In modal keys the major flat-VII chord is favoured over the
+   weak diatonic minor v, so A dorian passages tend to use `Am–G` rather than
+   `Am–Em` (and the tonic ↔ flat-VII move gets a modal cadence bonus).
 4. **Existing chord symbols** in a thesession.org setting (some user-contributed
    ABC already includes them, even several per bar) are kept as-is rather than
    duplicated.

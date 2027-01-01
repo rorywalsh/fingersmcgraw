@@ -55,6 +55,17 @@ const DEFAULT_CHANGE_PENALTY = 0.22;
 /** Extra bonus for a final V -> I cadence in a major key. */
 const FINAL_CADENCE_BONUS = 0.25;
 
+// Modal keys (dorian, mixolydian, minor/aeolian, ...) are coloured by the
+// major flat-VII chord (G in A dorian, C in D mixolydian) and rarely use the
+// diatonic minor v (Em in A dorian) as a functional chord.  Nudge the scoring
+// towards the idiomatic bVII and away from the weak minor v, and reward
+// tonic <-> bVII motion as a modal cadence rather than treating v -> i like a
+// major-key dominant cadence.
+const MODAL_BVII_BONUS = 0.1;
+const MODAL_V_FIT_PENALTY = -0.05;
+const MODAL_BVII_TRANSITION_BONUS = 0.12;
+const MODAL_V_TRANSITION_ADJUST = -0.1;
+
 /**
  * Functional-harmony bonus for moving from one diatonic degree to another
  * (scale-degree difference modulo 7).  Root motion up a fourth / down a fifth
@@ -254,6 +265,17 @@ export function detectChords(bars, parsedTune, options = {}) {
     return { byBar, chords, keyInfo };
   }
 
+  const modalKey = !['major', 'maj', 'ion', 'ionian'].includes(keyInfo.mode);
+  const isTonicChord = (chord) => chord.rootPc === keyInfo.tonicPc;
+  const isFlatSeven = (chord) =>
+    modalKey &&
+    mod12(chord.rootPc - keyInfo.tonicPc) === 10 &&
+    chord.quality === 'major';
+  const isMinorFive = (chord) =>
+    modalKey &&
+    mod12(chord.rootPc - keyInfo.tonicPc) === 7 &&
+    chord.quality === 'minor';
+
   // fit[i][c] = fit of chord c in the i-th harmonizable bar, plus cadence nudges.
   const fits = harmonizable.map(({ bar, index }, i) => {
     const isFirst = i === 0;
@@ -266,11 +288,13 @@ export function detectChords(bars, parsedTune, options = {}) {
     const isCadence = isLast || nextToken.includes(':');
     const chordFits = chords.map((chord) => {
       let fit = chordFit(chord, bar, meter, toneValues);
-      if (chord.rootPc === keyInfo.tonicPc) {
+      if (isTonicChord(chord)) {
         if (isFirst) fit += TONIC_FIRST_BAR_BONUS;
         if (endsOnTonic && isCadence) fit += TONIC_LAST_BAR_BONUS;
         else if (isLast) fit += TONIC_LAST_BAR_SOFT_BONUS;
       }
+      if (isFlatSeven(chord)) fit += MODAL_BVII_BONUS;
+      if (isMinorFive(chord)) fit += MODAL_V_FIT_PENALTY;
       return fit;
     });
     return chordFits;
@@ -293,10 +317,25 @@ export function detectChords(bars, parsedTune, options = {}) {
       let best = -Infinity;
       let bestPrev = 0;
       for (let p = 0; p < chords.length; p++) {
+        let transition = progressionBonus(chords[p], chords[c], progressionBonuses);
+        if (modalKey) {
+          const fromTonic = isTonicChord(chords[p]);
+          const toTonic = isTonicChord(chords[c]);
+          if (
+            (fromTonic && isFlatSeven(chords[c])) ||
+            (isFlatSeven(chords[p]) && toTonic)
+          ) {
+            transition += MODAL_BVII_TRANSITION_BONUS;
+          }
+          if (
+            (fromTonic && isMinorFive(chords[c])) ||
+            (isMinorFive(chords[p]) && toTonic)
+          ) {
+            transition += MODAL_V_TRANSITION_ADJUST;
+          }
+        }
         let candidate =
-          previous[p] +
-          progressionBonus(chords[p], chords[c], progressionBonuses) -
-          (p === c ? 0 : changePenalty);
+          previous[p] + transition - (p === c ? 0 : changePenalty);
         // Prefer a V -> I cadence across the final two bars of a major tune.
         if (
           isFinalBar &&
