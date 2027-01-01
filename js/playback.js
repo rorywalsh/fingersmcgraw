@@ -120,14 +120,6 @@ function makeRandom(seed) {
   };
 }
 
-function hash01(seed) {
-  let x = Math.imul(seed | 0, 2654435761);
-  x ^= x >>> 15;
-  x = Math.imul(x, 2246822519);
-  x ^= x >>> 13;
-  return (x >>> 0) / 4294967296;
-}
-
 /** How long (seconds) a harp string of this pitch rings to -60 dB. */
 function stringRingTime(freq) {
   const t60 = 2.4 * (261.63 / freq) ** 0.45;
@@ -229,8 +221,23 @@ function renderHarpNote(ctx, midi) {
     out[n] *= i / fade;
   }
 
-  const buffer = ctx.createBuffer(1, length, sr);
-  buffer.copyToChannel(out, 0);
+  // Bake register softness, loudness and stereo panning into a stereo buffer so
+  // each note needs only a single AudioBufferSourceNode at playback time.  On
+  // phones, avoiding per-note gain/panner nodes keeps the graph much lighter.
+  const register = midi > 79 ? 0.85 : midi < 55 ? 0.95 : 1;
+  const scale = (0.24 * register) / 0.92;
+  const pan = Math.max(-0.32, Math.min(0.32, (midi - 64) / 60));
+  const angle = ((pan + 1) * Math.PI) / 4;
+  const left = Math.cos(angle);
+  const right = Math.sin(angle);
+  const buffer = ctx.createBuffer(2, length, sr);
+  const leftData = buffer.getChannelData(0);
+  const rightData = buffer.getChannelData(1);
+  for (let i = 0; i < length; i += 1) {
+    const value = out[i] * scale;
+    leftData[i] = value * left;
+    rightData[i] = value * right;
+  }
   return buffer;
 }
 
@@ -397,13 +404,10 @@ export async function playEvents(events, options = {}) {
   function releaseNode(node) {
     if (node.released) return;
     node.released = true;
-    for (const audioNode of [node.source, node.gain, node.panner]) {
-      if (!audioNode) continue;
-      try {
-        audioNode.disconnect();
-      } catch {
-        // Already disconnected.
-      }
+    try {
+      node.source.disconnect();
+    } catch {
+      // Already disconnected.
     }
   }
 
@@ -424,31 +428,14 @@ export async function playEvents(events, options = {}) {
   function scheduleNote(event, when) {
     if (!Number.isFinite(event.midi)) return;
 
-    // Each pluck plays a cached, naturally decaying string buffer.  The
-    // buffer's ring time already encodes pitch, so no extra decay envelope
-    // is needed — notes overlap like real harp strings.
+    // Each pluck plays a cached, naturally decaying stereo string buffer.
+    // Ring time, loudness and panning are already baked into the buffer, so a
+    // single source node per note is all the audio graph needs.
     const source = ctx.createBufferSource();
     source.buffer = getHarpBuffer(ctx, event.midi);
+    source.connect(master);
 
-    const gain = ctx.createGain();
-    // Gentle velocity shading: high notes slightly softer, plus a tiny
-    // amount of variation so repeated notes do not sound mechanical.
-    const sway = 0.92 + 0.08 * hash01(event.midi * 31 + Math.round(event.start * 1000));
-    const register = event.midi > 79 ? 0.85 : event.midi < 55 ? 0.95 : 1;
-    gain.gain.value = 0.24 * register * sway;
-
-    source.connect(gain);
-    let output = gain;
-    let panner = null;
-    if (typeof ctx.createStereoPanner === 'function') {
-      panner = ctx.createStereoPanner();
-      panner.pan.value = Math.max(-0.32, Math.min(0.32, (event.midi - 64) / 60));
-      gain.connect(panner);
-      output = panner;
-    }
-    output.connect(master);
-
-    const entry = { source, gain, panner, stopTime: 0, released: false };
+    const entry = { source, stopTime: 0, released: false };
     source.onended = () => releaseNode(entry);
     source.start(when);
     const stopTime = when + source.buffer.duration + 0.02;
@@ -515,11 +502,11 @@ export async function playEvents(events, options = {}) {
 
   if (loop) {
     // Roll a lookahead window forward in small ticks, scheduling only notes
-    // that fall inside it.  This avoids creating a whole tune's worth of audio
-    // nodes in one burst (which caused main-thread hitches on phones) while a
-    // generous horizon keeps loops seamless if timers are throttled.
-    const scheduleAheadSeconds = 2.5;
-    const tickMs = 200;
+    // that fall inside it.  A generous horizon means a stalled or throttled
+    // timer on a phone still has plenty of notes queued, and scheduling in
+    // ticks avoids building a whole tune's voices in one main-thread burst.
+    const scheduleAheadSeconds = 8;
+    const tickMs = 300;
     const cycleSeconds = cycleDuration * secondsPerWhole;
     const toCycleEvents = (list) =>
       list
