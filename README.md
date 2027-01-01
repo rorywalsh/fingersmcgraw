@@ -292,6 +292,10 @@ built-in Web Audio synthesizer (`js/playback.js`) — no samples or dependencies
   note is kept with its remaining duration).
 - Playback stops automatically when the tune or setting changes, when **Stop**
   is clicked, or when the page is unloaded.
+- **Lock-screen / OS media controls** (Media Session API): where the browser
+  supports it (notably Android Chrome and installed PWAs), the tune title and
+  artwork appear with play/pause, stop and seek controls on the lock screen and
+  notification shade. Play after pause resumes from the same position.
 
 ## Basic chords
 
