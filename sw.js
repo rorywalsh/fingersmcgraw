@@ -8,7 +8,7 @@
  * - Navigations are network-first with a cached index.html fallback.
  */
 
-const VERSION = 'fingers-mcgraw-v22';
+const VERSION = 'fingers-mcgraw-v23';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 
@@ -24,6 +24,7 @@ const APP_SHELL = [
   './js/playback.js',
   './js/chords.js',
   './js/playlist.js',
+  './js/tunebook.js',
   './vendor/abcjs-basic-min.js',
   './icons/icon.svg',
   './icons/icon-192.png',

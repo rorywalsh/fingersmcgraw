@@ -55,7 +55,11 @@ type group has a **▶ Play** button: it shuffles that group, plays every tune
 three times through in turn without repeating a tune, then stops. On mobile the
 Tunes tab stays visible and the currently playing tune is highlighted (`♪`) so
 it can be used as a practice backing track; switching to Sheet renders the
-current tune. Bump `VERSION`
+current tune. The saved-tunes panel also has **Export zip** / **Import zip**:
+export downloads a tunebook zip with one legacy-style ABC `.txt` file per saved
+tune, and import reads a zip of ABC `.txt` files (stored or deflated entries,
+including zips from the older tunebook software), adding new tunes with local
+IDs and skipping duplicates by name + type. Bump `VERSION`
 in `sw.js` when changing shell assets so clients pick up
 the update. The footer's **Update app** link checks for a new service worker from
 inside the installed app and reloads once the new version has activated.

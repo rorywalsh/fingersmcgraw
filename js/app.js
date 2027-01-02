@@ -22,9 +22,13 @@ import {
   normalizeTuneType,
   shuffleEntries,
 } from './playlist.js';
+import {
+  buildTunebookZip,
+  parseTunebookZip,
+} from './tunebook.js';
 
 const API_BASE = 'https://thesession.org';
-const APP_VERSION = 'v22';
+const APP_VERSION = 'v23';
 const SAVED_TUNES_KEY = 'fingers-mcgraw:saved-tunes';
 const SUGGESTIONS = [
   "Cooley's",
@@ -49,6 +53,7 @@ const installHint = document.getElementById('install-hint');
 const installHintText = document.getElementById('install-hint-text');
 const installHintClose = document.getElementById('install-hint-close');
 const appVersionEl = document.getElementById('app-version');
+const tunebookFileInput = document.getElementById('tunebook-file');
 
 const state = {
   results: [],
@@ -63,6 +68,7 @@ const state = {
   playbackBpm: 120,
   savedPlaylist: null,
   sheetStale: false,
+  tunebookStatus: '',
   tuneCache: new Map(),
   savedTunes: loadSavedTunes(),
   searchSeq: 0,
@@ -272,14 +278,149 @@ function renderResultsSelection() {
   }
 }
 
+function exportTunebook() {
+  if (state.savedTunes.length === 0) return;
+  try {
+    const bytes = buildTunebookZip(state.savedTunes);
+    const blob = new Blob([bytes], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'fingers-mcgraw-tunebook.zip';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    state.tunebookStatus = `Exported ${state.savedTunes.length} ${
+      state.savedTunes.length === 1 ? 'tune' : 'tunes'
+    }.`;
+  } catch (error) {
+    console.warn('Could not export tunebook:', error);
+    state.tunebookStatus = 'Export failed.';
+  }
+  renderSavedPanel();
+}
+
+function nextLocalTuneId() {
+  const used = new Set(state.savedTunes.map((entry) => Number(entry.id)));
+  let id = -1;
+  while (used.has(id)) id -= 1;
+  return id;
+}
+
+async function importTunebookFile(file) {
+  if (!file) return;
+  state.tunebookStatus = 'Importing…';
+  renderSavedPanel();
+  try {
+    const buffer = await file.arrayBuffer();
+    const { tunes, skipped } = await parseTunebookZip(buffer);
+    const existing = new Set(
+      state.savedTunes.map(
+        (entry) => `${String(entry.name || '').trim().toLowerCase()}|${normalizeTuneType(entry.type)}`,
+      ),
+    );
+    let imported = 0;
+    let duplicates = 0;
+    const now = Date.now();
+    for (const tune of tunes) {
+      const signature = `${tune.name.trim().toLowerCase()}|${normalizeTuneType(tune.type)}`;
+      if (existing.has(signature)) {
+        duplicates += 1;
+        continue;
+      }
+      existing.add(signature);
+      const id = nextLocalTuneId();
+      const settingId = `${id}-0`;
+      const storedTune = {
+        id,
+        name: tune.name,
+        type: tune.type,
+        aliases: tune.aliases || [],
+        settings: [
+          {
+            id: settingId,
+            key: tune.key,
+            abc: tune.abc,
+            date: new Date(now).toISOString(),
+          },
+        ],
+        imported: true,
+        sourceFile: tune.fileName || '',
+      };
+      state.tuneCache.set(id, storedTune);
+      state.savedTunes.unshift({
+        id,
+        name: tune.name,
+        type: tune.type,
+        alias: '',
+        settingIndex: 0,
+        savedAt: now + imported,
+        imported: true,
+        tune: storedTune,
+      });
+      imported += 1;
+    }
+    persistSavedTunes();
+    const notes = [];
+    if (imported > 0) {
+      notes.push(`Imported ${imported} ${imported === 1 ? 'tune' : 'tunes'}.`);
+    }
+    if (duplicates > 0) notes.push(`Skipped ${duplicates} already saved.`);
+    if (skipped.length > 0 && imported === 0 && duplicates === 0) {
+      notes.push('No ABC tunes found in that zip.');
+    }
+    state.tunebookStatus = notes.join(' ') || 'No ABC tunes found in that zip.';
+  } catch (error) {
+    console.warn('Could not import tunebook:', error);
+    state.tunebookStatus = error?.message || 'Import failed.';
+  }
+  renderSavedPanel();
+}
+
+function savedToolbar() {
+  return h(
+    'div',
+    { class: 'saved-toolbar' },
+    h('button', {
+      class: 'btn btn-ghost saved-tool-button',
+      type: 'button',
+      text: 'Export zip',
+      title: 'Export all saved tunes as a zip of ABC .txt files',
+      disabled: state.savedTunes.length === 0,
+      onClick: () => exportTunebook(),
+    }),
+    h('button', {
+      class: 'btn btn-ghost saved-tool-button',
+      type: 'button',
+      text: 'Import zip',
+      title: 'Import tunes from a zip of ABC .txt files',
+      onClick: () => tunebookFileInput?.click(),
+    }),
+    h('span', {
+      class: 'saved-toolbar-status',
+      role: 'status',
+      'aria-live': 'polite',
+      text: state.tunebookStatus,
+    }),
+  );
+}
+
 function renderSavedPanel() {
   if (!savedPanel) return;
-  if (state.savedTunes.length === 0) {
-    savedPanel.hidden = true;
-    savedPanel.replaceChildren();
+  const count = state.savedTunes.length;
+  if (count === 0) {
+    savedPanel.replaceChildren(
+      resultsHeading('Saved tunes', '0 tunes'),
+      savedToolbar(),
+      h('p', {
+        class: 'saved-empty',
+        text: 'No saved tunes yet. Save a tune with ☆ Save, or import a zip of ABC .txt files.',
+      }),
+    );
+    savedPanel.hidden = false;
     return;
   }
-  const count = state.savedTunes.length;
   const activeType = state.savedPlaylist?.type ?? null;
   const groups = groupSavedTunesByType(state.savedTunes);
   const container = h(
@@ -351,6 +492,7 @@ function renderSavedPanel() {
   );
   savedPanel.replaceChildren(
     resultsHeading('Saved tunes', `${count} ${count === 1 ? 'tune' : 'tunes'}`),
+    savedToolbar(),
     container,
   );
   savedPanel.hidden = false;
@@ -456,6 +598,10 @@ async function runSearch(rawQuery) {
 async function fetchTune(id) {
   if (state.tuneCache.has(id)) return state.tuneCache.get(id);
   const saved = state.savedTunes.find((entry) => entry.id === Number(id));
+  if (saved?.tune && saved.imported) {
+    state.tuneCache.set(id, saved.tune);
+    return saved.tune;
+  }
   try {
     const response = await fetch(`${API_BASE}/tunes/${id}?format=json`);
     if (!response.ok) {
@@ -539,7 +685,7 @@ function readHash() {
   const tuneId = Number.parseInt(params.get('tune') ?? '', 10);
   const setting = Number.parseInt(params.get('setting') ?? '', 10);
   return {
-    tuneId: Number.isFinite(tuneId) && tuneId > 0 ? tuneId : null,
+    tuneId: Number.isFinite(tuneId) && tuneId !== 0 ? tuneId : null,
     settingIndex: Number.isFinite(setting) && setting >= 0 ? setting : 0,
   };
 }
@@ -649,7 +795,9 @@ function renderTuneHeader() {
   );
   tempoSelect.value = String(state.playbackBpm);
 
-  const settingUrl = `${tune.url || `${API_BASE}/tunes/${tune.id}`}#setting${setting.id ?? ''}`;
+  const settingUrl = tune.imported
+    ? `${API_BASE}/tunes/search?q=${encodeURIComponent(tune.name)}`
+    : `${tune.url || `${API_BASE}/tunes/${tune.id}`}#setting${setting.id ?? ''}`;
 
   const headerChildren = [
     h('div', { class: 'tune-title-row' },
@@ -696,7 +844,7 @@ function renderTuneHeader() {
         href: settingUrl,
         target: '_blank',
         rel: 'noopener',
-        text: 'View on thesession.org ↗',
+        text: tune.imported ? 'Search on thesession.org ↗' : 'View on thesession.org ↗',
       }),
       h('span', {
         class: 'meta',
@@ -1264,6 +1412,16 @@ async function updateInstalledApp() {
 
 document.getElementById('update-app')?.addEventListener('click', () => {
   updateInstalledApp();
+});
+
+tunebookFileInput?.addEventListener('change', () => {
+  const file = tunebookFileInput.files?.[0];
+  tunebookFileInput.value = '';
+  if (file) {
+    importTunebookFile(file).catch((error) =>
+      console.warn('Tunebook import failed:', error),
+    );
+  }
 });
 
 /* ------------------------------------------------------------------ */

@@ -333,6 +333,38 @@ button:focus-visible {
   overflow: hidden;
 }
 
+.saved-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.saved-tool-button {
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.saved-tool-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.saved-toolbar-status {
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.saved-empty {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
 .saved-groups {
   max-height: min(60vh, 520px);
   overflow-y: auto;
